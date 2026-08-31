@@ -210,3 +210,10 @@ Written only when the directory has none; an existing one is a NOTICE, not a ref
 `fklua.lock` is deliberately NOT ignored and the generated file says so in its own comment: it records which API description the bindings came from and `lock --check` reads it. A name with interior spaces is concatenated literally (`/demo two.wasm`), which is correct because `nameRE` forbids glob metacharacters.
 
 The publish-side consequence is the one that bit us: an untracked `<name>.wasm` at the project root makes every `fmtk publish` after a build see a dirty tree.
+
+## Update captured 2026-08-30 (later the same day), FkLua master `da0ae69`
+
+Two more commits, both message/validation surface only — no packaging bytes change:
+
+- `8483a01` — the engine-series stdout line's FALLBACK attribution is reworded: when neither `--factorio-version` nor the manifest sets the series, `fklua mod` now prints `info.json declares Factorio 2.0 (from fklua's default 2.0.77 pin's series)` (spelled out of `DefaultAPIVersion`). The VALUE is unchanged (still the default pin's series, never the project pin's — see effective.factorio_version above); only the attribution moved. The byte-stable `wrote` first line is untouched. FkLua CLAUDE.md's Open questions now carries "should the default derive from the RESOLVED pin's series instead" — a pending operator decision that WOULD ripple into this contract if taken.
+- `da0ae69` — `factorio_version` is now shape-validated at package time: `Package.Validate` refuses anything not matching `^\d{1,5}\.\d{1,5}$` (two dot-separated numbers, the engine SERIES), on both the manifest-key and `--factorio-version` paths, with a remedy naming the series to write (`"2.0.77"` → `"2.0"`). §2's row above ("verbatim") and §5 are superseded to this extent. `fklua meta` deliberately still reports `[mod]` values AS WRITTEN and validates none of them (it interprets only `gc`/`lang`); a manifest `fklua mod` would refuse can still produce a clean meta document — the toolkit's build path hits the refusal at the `fklua mod` step with fklua's own words.
