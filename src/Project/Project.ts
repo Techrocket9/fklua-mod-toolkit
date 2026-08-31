@@ -120,6 +120,38 @@ export function packageBlockFromToml(fklua:FkluaProject):ModInfo["package"]|unde
 }
 
 /**
+ * The `[tool.fmtk]` key naming a vendored FkLua checkout.
+ *
+ * Spelled once, because the reader below and every message that tells an author
+ * to write it have to agree on it.
+ */
+export const fkluaCheckoutKey = "fklua_checkout";
+
+/**
+ * The vendored FkLua checkout this project repins, if it names one.
+ *
+ * A path relative to the project root, and a toolkit setting rather than a
+ * FkLua one: `fklua` skips `[tool.fmtk]` without reading a byte, so nothing on
+ * the FkLua side knows or needs to know that this key exists. Wherever `fklua
+ * meta --json` answers a question this must not be a second answer to it; a
+ * checkout to write into is not a question meta is asked.
+ *
+ * A value of the wrong shape is skipped rather than coerced, as every other key
+ * in that namespace is. Resolving the path and deciding whether it really is a
+ * checkout belong to the command that uses it, which is the one that can say
+ * what it looked for and where.
+ *
+ * `fmtk.json` has no say here and is not consulted. That sidecar carries the
+ * `package` block and wins over `[tool.fmtk]` for the keys of that block only;
+ * this is not one of them, so a project with both files still repins the
+ * checkout its manifest names.
+ */
+export function fkluaCheckoutFromToml(fklua:FkluaProject):string|undefined {
+	const value = fklua.fmtk.values[fkluaCheckoutKey];
+	return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/**
  * Which of the two spellings of the `package` block wins, and what to say when
  * a project used both.
  *

@@ -61,16 +61,17 @@ export async function activateModPackageProvider(context:vscode.ExtensionContext
 }
 
 /** The task commands `provideTasks` enumerates. `run` and `compile` are resolve-only. */
-type ModTaskCommand = "build"|"bindings"|"datestamp"|"package"|"version"|"upload"|"details"|"publish";
+type ModTaskCommand = "build"|"bindings"|"repin"|"datestamp"|"package"|"version"|"upload"|"details"|"publish";
 
 /**
  * Which tasks each project kind offers, in the order the view menu shows them.
  *
- * `build` and `bindings` drive `fklua` and have nothing to do on a mod written
- * in Lua, so they are not offered there rather than being offered and failing.
+ * `build`, `bindings` and `repin` drive `fklua` and have nothing to do on a mod
+ * written in Lua, so they are not offered there rather than being offered and
+ * failing.
  */
 const modTaskCommands:{[kind in ProjectKind]:readonly ModTaskCommand[]} = {
-	fklua: ["build", "bindings", "datestamp", "package", "version", "upload", "details", "publish"],
+	fklua: ["build", "bindings", "repin", "datestamp", "package", "version", "upload", "details", "publish"],
 	lua: ["datestamp", "package", "version", "upload", "details", "publish"],
 };
 
@@ -144,6 +145,12 @@ class ModTaskProvider implements vscode.TaskProvider {
 								`\`bindings\` is an FkLua project task, and mod "${mp.name}" has no ${fkluaDescriptor}`);
 						}
 						return mp.BindingsTask();
+					case "repin":
+						if (mp.kind !== "fklua") {
+							return this.ConfigErrorTask(task.definition,
+								`\`repin\` is an FkLua project task, and mod "${mp.name}" has no ${fkluaDescriptor}`);
+						}
+						return mp.RepinTask();
 					case "datestamp":
 						return mp.DateStampTask();
 					case "package":
@@ -428,6 +435,8 @@ class ModPackage extends vscode.TreeItem {
 				return this.BuildTask();
 			case "bindings":
 				return this.BindingsTask();
+			case "repin":
+				return this.RepinTask();
 			case "datestamp":
 				return this.DateStampTask();
 			case "package":
@@ -453,6 +462,10 @@ class ModPackage extends vscode.TreeItem {
 
 	public BindingsTask() {
 		return this.ForkTask(["bindings"]);
+	}
+
+	public RepinTask() {
+		return this.ForkTask(["repin"]);
 	}
 
 	public DateStampTask() {

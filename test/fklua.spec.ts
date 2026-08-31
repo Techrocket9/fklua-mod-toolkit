@@ -5,7 +5,7 @@ import { test, suite, after } from "node:test";
 import assert from 'node:assert/strict';
 import { forkTest, forkTestFails } from "./util.ts";
 import { parseFkluaToml, setFkluaTomlVersion } from "../src/Project/FkluaToml.ts";
-import { packageBlockFromToml, resolveProject } from "../src/Project/Project.ts";
+import { fkluaCheckoutFromToml, packageBlockFromToml, resolveProject } from "../src/Project/Project.ts";
 import { doFkluaGuestBuild, rustCrateName, rustGuestArtifact } from "../src/Project/FkluaRunner.ts";
 
 const fmtk = path.join(import.meta.dirname, '../dist/fmtk-cli.js');
@@ -293,6 +293,21 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 				`no_git_tag = true`,
 			].join("\n")));
 			assert.deepEqual(block, {no_git_tag: true});
+		});
+
+		await test('fklua_checkout is read from [tool.fmtk] and nowhere else', ()=>{
+			assert.equal(fkluaCheckoutFromToml(parseFkluaToml(fixtureToml + fixtureToolSection)), undefined);
+			assert.equal(fkluaCheckoutFromToml(parseFkluaToml(
+				`${fixtureToml}\n[tool.fmtk]\nfklua_checkout = "vendor/FkLua"\n`)), "vendor/FkLua");
+			// the same rule the package keys follow: a value of the wrong shape
+			// is skipped rather than guessed at, and an empty one names nothing
+			assert.equal(fkluaCheckoutFromToml(parseFkluaToml(
+				`[tool.fmtk]\nfklua_checkout = ["vendor/FkLua"]\n`)), undefined);
+			assert.equal(fkluaCheckoutFromToml(parseFkluaToml(
+				`[tool.fmtk]\nfklua_checkout = ""\n`)), undefined);
+			// and it is the toolkit's key, so fklua's own sections never carry it
+			assert.equal(fkluaCheckoutFromToml(parseFkluaToml(
+				`[fklua]\nfklua_checkout = "vendor/FkLua"\n`)), undefined);
 		});
 
 		await test('setFkluaTomlVersion changes one line and no other byte', ()=>{
@@ -684,6 +699,55 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 				{tool: "fklua", args: ["gen-bindings", "--check"]},
 				{tool: "fklua", args: ["lock", "--check"]},
 			]);
+		});
+
+		// The `fklua_checkout` value, and the fake checkout it points at. Both
+		// binding directories, because that is what a real checkout has however
+		// few languages the project that vendored it builds.
+		const checkoutRel = path.join("vendor", "FkLua");
+		const repinToml = `${fixtureToml}\n[tool.fmtk]\nfklua_checkout = "vendor/FkLua"\n`;
+		async function makeCheckout(dir:string) {
+			for (const lang of ["go", "rust"]) {
+				await fsp.mkdir(path.join(dir, checkoutRel, "guest", lang, "fkapi"), {recursive: true});
+			}
+		}
+
+		await test('repin regenerates the vendored bindings then locks', async ()=>{
+			const dir = await makeProject({toml: repinToml});
+			await makeCheckout(dir);
+			const stubs = await makeStubs();
+			await forkTest(fmtk, ["repin"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
+
+			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
+			// the checkout is named absolutely: fklua runs with the project root
+			// as its working directory, and a path relative to that would be a
+			// second thing to get right
+			assert.deepEqual(calls, [
+				{tool: "fklua", args: ["gen-bindings", "--into", path.join(dir, checkoutRel)]},
+				{tool: "fklua", args: ["lock"]},
+			]);
+		});
+
+		await test('repin with no checkout named runs nothing', async ()=>{
+			const dir = await makeProject();
+			const stubs = await makeStubs();
+			const result = await forkTestFails(fmtk, ["repin"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
+			assert.equal(result.code, 1);
+			// the mark is the absence of the stub's log: nothing was invoked, so
+			// nothing wrote one
+			await assert.rejects(fsp.access(stubs.log));
+		});
+
+		await test('repin refuses a path that is not a checkout', async ()=>{
+			// the directory exists and holds no bindings, which is the shape a
+			// mistyped path has -- and `gen-bindings --into` would create one
+			// there and report success
+			const dir = await makeProject({toml: repinToml});
+			await fsp.mkdir(path.join(dir, checkoutRel), {recursive: true});
+			const stubs = await makeStubs();
+			const result = await forkTestFails(fmtk, ["repin"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
+			assert.equal(result.code, 1);
+			await assert.rejects(fsp.access(stubs.log));
 		});
 	});
 });

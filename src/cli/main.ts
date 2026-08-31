@@ -9,6 +9,7 @@ import "./run";
 import "./datestamp";
 import "./version";
 import "./bindings";
+import "./repin";
 import "./build";
 import "./package";
 import "./upload";

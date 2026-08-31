@@ -32,6 +32,8 @@ An installed `fklua` too old to have the command says so, and the toolkit reads 
 
 `fmtk bindings` runs `fklua gen-bindings` to regenerate the guest bindings for the API version pinned in `fklua.toml`.
 
+`fmtk repin` regenerates a vendored FkLua checkout's own bindings at this project's API pin, and then the lock file. It is described under [repinning a vendored checkout](#repinning-a-vendored-checkout) below.
+
 `fmtk build` builds the guest to WebAssembly and then runs `fklua mod`, producing the package directory `<name>_<version>/`. The garbage collection mode of that build is the one `fklua` reports for the project: `"collected"` builds with FkLua's collector, and any other value, an absent `gc` key included, builds leaking. The guest and the package have to agree on it or `fklua mod` refuses the guest, which is why the mode is asked for rather than worked out twice.
 
 `fmtk package` builds the same way but asks for an archive (`fklua mod --zip`), producing `<name>_<version>.zip`. The archive is written by FkLua, so its contents and layout are exactly what FkLua ships.
@@ -43,6 +45,27 @@ An installed `fklua` too old to have the command says so, and the toolkit reads 
 `fmtk upload`, `fmtk details` and `fmtk publish` behave as they do for a plain Lua mod, taking the version and metadata from `fklua.toml` and the archive from `fklua`. Publishing runs end to end: git checks, datestamp, release commit and tag, package, portal upload, version increment and push.
 
 One caution about the output directory: `fklua mod` deletes its target directory before writing it. Do not keep anything of your own inside `<name>_<version>/`.
+
+## Repinning a vendored checkout
+
+Most projects never need this. It applies to a project whose `[fklua] api` pin is not the API version FkLua ships as its default.
+
+The libraries that live inside a FkLua checkout, its inter-process communication library among them, import that checkout's own generated bindings, and those are committed at FkLua's default API version. Member identifiers are dense per-version indices, so a guest linked against bindings from one description and packaged against another calls the wrong members. `fklua mod` refuses such a package at build time, naming both versions.
+
+The way out is to vendor a FkLua checkout inside the project, point the guest at it with a `replace` directive in `guest/go/go.mod` or a `[patch]` section in the Rust workspace, and regenerate the vendored checkout's bindings at this project's own pin. That last step is `fklua gen-bindings --into <checkout>`, followed by `fklua lock`, and `fmtk repin` is those two commands.
+
+Name the checkout in `fklua.toml`, as a path relative to the project root:
+
+```toml
+[tool.fmtk]
+fklua_checkout = "vendor/FkLua"
+```
+
+The key is the toolkit's own and `fklua` never reads it. Without it `fmtk repin` explains the flow and stops.
+
+Before running anything the command checks that the path leads to a FkLua checkout, by looking for `guest/go/fkapi` or `guest/rust/fkapi` inside it. That check earns its place: `fklua gen-bindings --into` creates the directories it writes to, so a mistyped path produces a new tree of bindings somewhere harmless and reports success.
+
+Nothing hashes the vendored copy, so a stale one is found by `fklua mod` refusing the guest rather than by `fmtk bindings --check`. Run `fmtk repin` after moving the pin, and after first vendoring the checkout.
 
 ## Changelog, locale and other packaged files
 
@@ -83,6 +106,8 @@ base_url = "https://github.com/you/your-mod/blob/main/"
 Values take three forms: a quoted string, a list of quoted strings, and a bare `true` or `false`. The keys are `ignore` and `gallery` (lists), `prune_gallery`, `no_git_push`, `no_git_tag`, `no_portal_upload` and `sync_portal_details` (booleans), and `readme`, `faq`, `datestamp_format` and `git_publish_branch` (strings). `[tool.fmtk.markdown]` takes `strip_first_header` (boolean) and `images`, `links`, `base_url` and `url_match` (strings). A key whose value is the wrong shape is skipped rather than guessed at.
 
 `extra` is the one key that cannot be written here. It is a list of objects and `fklua.toml` is written in a flat subset with no way to spell one, so a project that needs `extra` keeps an `fmtk.json`.
+
+`fklua_checkout` also lives in `[tool.fmtk]` but is not one of these settings. It names a vendored FkLua checkout rather than describing a package, so it is read from the manifest whether or not the project has an `fmtk.json`, and the choice below does not apply to it.
 
 ### In an fmtk.json sidecar
 
