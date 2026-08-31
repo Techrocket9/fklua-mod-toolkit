@@ -5,7 +5,8 @@ import { test, suite, after } from "node:test";
 import assert from 'node:assert/strict';
 import { forkTest, forkTestFails } from "./util.ts";
 import { parseFkluaToml, setFkluaTomlVersion } from "../src/Project/FkluaToml.ts";
-import { fkluaCheckoutFromToml, packageBlockFromToml, resolveProject } from "../src/Project/Project.ts";
+import { readdirGlob } from "readdir-glob";
+import { emittedPackageGlob, fkluaCheckoutFromToml, packageBlockFromToml, resolveProject } from "../src/Project/Project.ts";
 import { doFkluaGuestBuild, rustCrateName, rustGuestArtifact } from "../src/Project/FkluaRunner.ts";
 
 const fmtk = path.join(import.meta.dirname, '../dist/fmtk-cli.js');
@@ -441,6 +442,67 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			await fsp.writeFile(path.join(dir, "fmtk.json"), JSON.stringify({no_git_push: true}));
 			const project = await resolveProject(dir);
 			assert.equal(project.info.package, undefined);
+		});
+	});
+
+	await suite('emitted package glob', async ()=>{
+		// The language server's workspace scan feeds this to readdir-glob as a
+		// `skip` pattern, so what it does under a real walk is the whole claim:
+		// asserting the string would say nothing about which directories are
+		// actually left out. The walk here uses `**` rather than the server's own
+		// patterns, because the skip is the thing under test.
+		async function walk(dir:string, skip:string[]) {
+			const found:string[] = [];
+			const globber = readdirGlob(dir, {pattern: "**", skip: skip});
+			globber.on('match', (match:{relative:string})=>{ found.push(match.relative); });
+			await new Promise<void>((resolve, reject)=>{
+				globber.on('error', reject);
+				globber.on('end', ()=>resolve());
+			});
+			return found.map((f)=>f.split(path.sep).join("/")).sort();
+		}
+
+		await test('skips every package directory and nothing beside them', async ()=>{
+			const dir = await tempdir("fmtk-scan-");
+			const dirs = [
+				// what `fklua mod` writes, this version and one it left behind
+				"testmod_1.2.3", "testmod_1.2.10",
+				// source directories that start the same way
+				"testmod_helpers", "testmod-data", "data",
+				// a second project below the root, which this does not cover
+				path.join("sub", "testmod_1.2.3"),
+			];
+			for (const d of dirs) {
+				await fsp.mkdir(path.join(dir, d), {recursive: true});
+				await fsp.writeFile(path.join(dir, d, "changelog.txt"), "");
+			}
+
+			const glob = emittedPackageGlob(parseFkluaToml(fixtureToml));
+			assert.equal(glob, "testmod_[0-9]*.[0-9]*.[0-9]*");
+			assert.deepEqual(await walk(dir, [glob]), [
+				"data", "data/changelog.txt",
+				"sub", "sub/testmod_1.2.3", "sub/testmod_1.2.3/changelog.txt",
+				"testmod-data", "testmod-data/changelog.txt",
+				"testmod_helpers", "testmod_helpers/changelog.txt",
+			]);
+			// and with nothing skipped both package directories are walked, which
+			// is what says the assertion above is about the pattern rather than
+			// about the fixture
+			const unskipped = await walk(dir, []);
+			assert.ok(unskipped.includes("testmod_1.2.3/changelog.txt"), unskipped.join(" "));
+			assert.ok(unskipped.includes("testmod_1.2.10/changelog.txt"), unskipped.join(" "));
+		});
+
+		await test('a name fklua would refuse produces no pattern', ()=>{
+			// the reader is lenient, so it hands over whatever a half-typed
+			// manifest says; a glob built from `*` would match anything
+			assert.equal(emittedPackageGlob(parseFkluaToml("[mod]\nversion = \"1.0.0\"\n")), undefined);
+			assert.equal(emittedPackageGlob(parseFkluaToml("[mod]\nname = \"\"\n")), undefined);
+			assert.equal(emittedPackageGlob(parseFkluaToml("[mod]\nname = \"*\"\n")), undefined);
+			assert.equal(emittedPackageGlob(parseFkluaToml("[mod]\nname = \"we[i]rd\"\n")), undefined);
+			// a space is legal in a mod name and needs no escaping
+			assert.equal(emittedPackageGlob(parseFkluaToml("[mod]\nname = \"Two Words\"\n")),
+				"Two Words_[0-9]*.[0-9]*.[0-9]*");
 		});
 	});
 

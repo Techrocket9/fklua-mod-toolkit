@@ -1,12 +1,14 @@
 import { suite, test, before, after, beforeEach, afterEach } from "node:test";
 import assert from 'node:assert/strict';
+import * as os from "os";
 import * as path from "path";
 import * as fsp from "fs/promises";
 import type { ChildProcess } from "child_process";
 import { fork } from "child_process";
-import type { ProtocolConnection, InitializeParams } from "vscode-languageserver-protocol";
+import type { LocationLink, ProtocolConnection, InitializeParams } from "vscode-languageserver-protocol";
 import { StreamMessageReader, StreamMessageWriter } from "vscode-languageserver-protocol/node";
-import { createProtocolConnection, ShutdownRequest, ExitNotification, InitializeRequest, InitializedNotification, DidOpenTextDocumentNotification, PublishDiagnosticsNotification } from "vscode-languageserver-protocol";
+import { createProtocolConnection, ShutdownRequest, ExitNotification, InitializeRequest, InitializedNotification, DefinitionRequest, DidOpenTextDocumentNotification, PublishDiagnosticsNotification } from "vscode-languageserver-protocol";
+import { URI } from "vscode-uri";
 import type { CodeAction, CodeActionParams, ColorPresentationParams, DidChangeTextDocumentParams, DidCloseTextDocumentParams, DocumentColorParams, DocumentSymbol, DocumentSymbolParams, ProtocolNotificationType, PublishDiagnosticsParams } from "vscode-languageserver-protocol";
 import { CodeActionKind, CodeActionRequest, ColorPresentationRequest, DiagnosticSeverity, DidChangeTextDocumentNotification, DidCloseTextDocumentNotification, DocumentColorRequest, DocumentSymbolRequest, SymbolKind } from "vscode-languageserver-protocol";
 import { TextDocument } from "vscode-languageserver-textdocument";
@@ -329,5 +331,92 @@ await suite("LSP", { concurrency: false }, async ()=>{
 			assert.deepEqual(pres.map(p=>p.label), ['red', '#ff2a23', '255, 42, 35', '1, 0.166, 0.141']);
 		});
 
+	});
+});
+
+await suite("LSP workspace scan", { concurrency: false }, async ()=>{
+	const fmtk = path.join(import.meta.dirname, '../dist/fmtk-cli.js');
+	const tempdirs:string[] = [];
+
+	after(async ()=>{
+		for (const dir of tempdirs) {
+			await fsp.rm(dir, {recursive: true, force: true});
+		}
+	});
+
+	/**
+	 * A workspace folder shaped like a built FkLua project: one locale file in
+	 * the `[mod] data` include tree, and the copy of it that `fklua mod` puts in
+	 * the package directory. `manifest` decides whether it is an FkLua project
+	 * at all, which is the control: without one the walk is upstream's.
+	 */
+	async function fixture(manifest:boolean) {
+		const dir = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), "fmtk-scan-"));
+		tempdirs.push(dir);
+		if (manifest) {
+			await fsp.writeFile(path.join(dir, "fklua.toml"),
+				`[mod]\nname = "testmod"\nversion = "1.2.3"\ndata = "data"\n\n[fklua]\napi = "2.0.77"\n`);
+		}
+		for (const under of ["data", path.join("testmod_1.2.3")]) {
+			await fsp.mkdir(path.join(dir, under, "locale", "en"), {recursive: true});
+			await fsp.writeFile(path.join(dir, under, "locale", "en", "base.cfg"),
+				"[mod-name]\nscan-key=Scanned\n");
+		}
+		return dir;
+	}
+
+	/**
+	 * The files the scan loaded a locale key from, asked for the way a person
+	 * would: go to the definition of that key from a Lua file. The scan itself
+	 * publishes no diagnostics, so this is what makes its result observable.
+	 */
+	async function definitionsOfScanKey(dir:string) {
+		const server = fork(fmtk, ["lsp", "--stdio"], {cwd: dir, stdio: "pipe"});
+		const connection = createProtocolConnection(
+			new StreamMessageReader(server.stdout!),
+			new StreamMessageWriter(server.stdin!));
+		connection.listen();
+		try {
+			await connection.sendRequest(InitializeRequest.type, {
+				processId: process.pid,
+				capabilities: {workspace: {workspaceFolders: true}},
+				workspaceFolders: [{uri: URI.file(dir).toString(), name: "scan"}],
+			} as InitializeParams);
+			await connection.sendNotification(InitializedNotification.type, {});
+
+			const uri = URI.file(path.join(dir, "control.lua")).toString();
+			await connection.sendNotification(DidOpenTextDocumentNotification.type, {
+				textDocument: {
+					uri: uri, languageId: "lua", version: 1,
+					text: `local x = {"mod-name.scan-key"}\n`,
+				},
+			});
+			const links = await connection.sendRequest(DefinitionRequest.type, {
+				textDocument: {uri: uri},
+				position: {line: 0, character: 20},
+			}) as LocationLink[];
+			return links.map((l)=>path.relative(dir, URI.parse(l.targetUri).fsPath).split(path.sep).join("/")).sort();
+		} finally {
+			await connection.sendRequest(ShutdownRequest.type);
+			await connection.sendNotification(ExitNotification.type);
+			await new Promise<void>((resolve)=>{ server.once("exit", ()=>resolve()); });
+			connection.end();
+		}
+	}
+
+	await test("an FkLua project's emitted package is not scanned", async ()=>{
+		// `fklua mod` copies the whole include tree into `<name>_<version>/`, so
+		// every locale key and every changelog exists twice on disk. Only the
+		// source copy is a definition.
+		assert.deepEqual(await definitionsOfScanKey(await fixture(true)),
+			["data/locale/en/base.cfg"]);
+	});
+
+	await test("a folder with no manifest is walked as it always was", async ()=>{
+		// The control, and the upstream-compatibility gate: with no fklua.toml
+		// nothing is skipped, which is both what proves the assertion above is
+		// about the skip and what a plain Lua mod still gets.
+		assert.deepEqual(await definitionsOfScanKey(await fixture(false)),
+			["data/locale/en/base.cfg", "testmod_1.2.3/locale/en/base.cfg"]);
 	});
 });

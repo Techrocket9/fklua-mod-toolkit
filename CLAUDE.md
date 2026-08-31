@@ -27,7 +27,7 @@ Established 2026-08-30 on this machine. A run that differs from this is a regres
 | Build | `npm install && npm run esbuild` | Clean. Runs `npx patch-package` first. `dist/` must be built before any test run: every CLI spec forks `dist/fmtk-cli.js`. |
 | Types | `npm run typecheck` | **Exactly 2 pre-existing upstream errors**, both TS6133 unused: `src/ApiDocs/ProtoDocsGenerator.ts:13` (`settingsdump`) and `src/vscode/VersionSelector.ts:44` (`fsprovider`). Do not add a third; do not "fix" these in an unrelated commit. |
 | Lint | `npm run lint` | **Exactly 4 pre-existing upstream errors**: `src/cli/publish.ts:65` and `:82` (`prefer-promise-reject-errors`), and `test/util.ts:33` (`prefer-promise-reject-errors` plus `no-unnecessary-type-assertion`). The `publish.ts` line numbers move whenever that file does; re-check them rather than trusting them. Do not add a fifth. ESLint enforces tabs, `import type`, `()=>` with no spaces, multiline interfaces with no member delimiters. |
-| Tests | `npm test` | 135 tests: **132 pass, 1 fail, 2 skipped**. The failure is `CLI Mod Settings > list`, a pre-existing environmental output truncation, not ours. That truncation is a property of the fork-and-read test harness, so a new test must not assert on stdout a child of the CLI wrote; have it leave a mark on disk instead. |
+| Tests | `npm test` | 139 tests: **136 pass, 1 fail, 2 skipped**. The failure is `CLI Mod Settings > list`, a pre-existing environmental output truncation, not ours. That truncation is a property of the fork-and-read test harness, so a new test must not assert on stdout a child of the CLI wrote; have it leave a mark on disk instead. |
 
 `test/factorio/doc-html` and `test/factorio/data` are gitignored symlinks into the local Factorio install, needed by `test/docs.spec.ts`. On a fresh checkout, recreate them (macOS Steam paths shown; adjust for the platform):
 
@@ -48,7 +48,7 @@ Node >= 22.7.0; the VS Code engine is `^1.120.0` and `test/meta.spec.ts` asserts
 | `src/Project/` | **Fork addition.** Project discovery and the kind abstraction: `resolveProject()`, the lenient `fklua.toml` reader, `fmtk.json` loading, and the `fklua` invocation helpers. |
 | `src/vscode/` | VS Code only. `extension.ts` (activation, debug provider), `ModPackageProvider.ts` (SCM tree view, task provider, `ModInfo`, `forkScript`), `VersionSelector.ts` (version picker, docs regeneration, LuaLS/EmmyLua wiring), `FSProvider.ts`, `Keychain.ts`. |
 | `src/ApiDocs/` | Factorio JSON docs to EmmyLua/LuaLS type-definition generator. |
-| `src/Language/` | LSP server and client for `factorio-changelog` and `factorio-locale`. `ChangeLog.parse` / `ChangeLog.setDate` are reused by the datestamp pipeline. |
+| `src/Language/` | LSP server and client for `factorio-changelog` and `factorio-locale`. `ChangeLog.parse` / `ChangeLog.setDate` are reused by the datestamp pipeline. The server's workspace scan skips an FkLua project's emitted package directories, through `emittedPackageGlob`; it may not spawn `fklua`, so it derives that from the manifest. |
 | `src/ModSettings/`, `src/ScriptDat/` | Binary format parsers, custom editors and webviews. |
 | `src/Util/` | `BufferStream`, `BufferSplitter`, `PropertyTree`, `MapVersion`, `WebviewNonce`. |
 | `src/ModManager.ts` | `mod-list.json` read/write, portal install and portal API types. |

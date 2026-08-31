@@ -1,4 +1,5 @@
 import * as fsp from 'fs/promises';
+import * as path from 'path';
 import type { InitializeParams, InitializeResult } from 'vscode-languageserver/node';
 import { createConnection, TextDocuments, ProposedFeatures, TextDocumentSyncKind, FileChangeType } from 'vscode-languageserver/node';
 import type { DocumentUri } from 'vscode-languageserver-textdocument';
@@ -9,7 +10,39 @@ import { LocaleLanguageService } from "./Locale";
 import { URI } from 'vscode-uri';
 
 import { readdirGlob } from 'readdir-glob';
+import type * as ReaddirGlob from 'readdir-glob';
 import { LuaLanguageService } from './Lua';
+import { emittedPackageGlob, fkluaDescriptor } from '../Project/Project';
+import { parseFkluaToml } from '../Project/FkluaToml';
+
+/** The locale files and changelogs the workspace scan is looking for. */
+const scanPatterns = ['**/locale/*/*.cfg', '**/changelog.txt'];
+
+/**
+ * Directories the workspace scan must not walk into.
+ *
+ * `fklua mod` writes its package as `<name>_<version>/` inside the project, and
+ * copies the whole `[mod] data` include tree into it verbatim. Since that tree
+ * is the only route a `changelog.txt` or a `locale/` directory has into a
+ * shipped FkLua mod, every project that has either one has a second copy of it
+ * under a directory that is build output, and walking that registers a
+ * duplicate definition for every locale key and a second changelog for every
+ * version, all in files nobody edits.
+ *
+ * The manifest at the folder root is what says which directories those are, and
+ * `fklua` reads its own manifest from a directory rather than searching upwards
+ * for one, so this looks exactly where `fklua` would. With no manifest, an
+ * unreadable one, or a name FkLua would refuse, nothing is skipped and the walk
+ * is byte for byte the one a plain Lua mod gets. A project nested below the
+ * folder root is not covered: its packages are found the way they were before,
+ * and finding them is not new.
+ */
+async function scanSkips(dir:string) {
+	const manifest = await fsp.readFile(path.join(dir, fkluaDescriptor), "utf8").catch(()=>undefined);
+	if (manifest === undefined) { return []; }
+	const glob = emittedPackageGlob(parseFkluaToml(manifest));
+	return glob ? [glob] : [];
+}
 
 export async function runLanguageServer():Promise<void> {
 
@@ -60,7 +93,12 @@ export async function runLanguageServer():Promise<void> {
 	async function scanWorkspaceFolder(folder:DocumentUri) {
 		const uri = URI.parse(folder);
 		if (uri.scheme === "file") {
-			const globber = readdirGlob(uri.fsPath, {pattern: ['**/locale/*/*.cfg', '**/changelog.txt']});
+			// The option is added only when there is something to skip, so a
+			// folder with no FkLua manifest is walked exactly as before.
+			const options:ReaddirGlob.Options = {pattern: scanPatterns};
+			const skip = await scanSkips(uri.fsPath);
+			if (skip.length > 0) { options.skip = skip; }
+			const globber = readdirGlob(uri.fsPath, options);
 			globber.on('match', (match:{ relative:string; absolute:string })=>{
 				void scanFile(URI.file(match.absolute).toString());
 			});

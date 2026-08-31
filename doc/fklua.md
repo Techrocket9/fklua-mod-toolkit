@@ -16,6 +16,8 @@ A directory is treated as an FkLua project when it contains `fklua.toml`.
 
 That check runs before the `info.json` check, so a directory carrying both is handled as an FkLua project. This matters because a built package directory sits inside the project and contains a generated `info.json`, and those nested descriptors are not offered as separate mods.
 
+The language server leaves that directory alone for the same reason. `fklua mod` copies the whole data include tree into the package verbatim, so a project that ships a `changelog.txt` or a `locale/` directory has a second copy of every one of those files under build output, and reporting them would duplicate every locale definition and every changelog diagnostic. Package directories are recognised from the mod name in `fklua.toml` at the root of the workspace folder, and a folder without that manifest is scanned exactly as it always was.
+
 A project with no `fklua.toml` keeps the upstream behaviour unchanged: `info.json` is the descriptor and every command works as it always has. The fork adds a mode, it does not take one away.
 
 Every `fklua` invocation runs with the project root as its working directory, because `fklua` reads `fklua.toml` from the current directory and does not search upwards.

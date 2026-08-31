@@ -152,6 +152,41 @@ export function fkluaCheckoutFromToml(fklua:FkluaProject):string|undefined {
 }
 
 /**
+ * FkLua's own rule for a mod name, `nameRE` in `internal/factorio`.
+ *
+ * It admits letters, digits, spaces, `-` and `_`, and no glob metacharacter at
+ * all, which is what lets a name that matches go into a glob pattern verbatim
+ * with nothing to escape.
+ */
+const modNameRE = /^[A-Za-z0-9][A-Za-z0-9 _-]*$/;
+
+/**
+ * A glob matching every package directory this project emits, relative to its
+ * root, or `undefined` when the manifest does not name one.
+ *
+ * `fklua mod` writes `<name>_<version>/` at the project root and does not clean
+ * up the directory a previous version left, so what a walk of the project has to
+ * recognise is every version rather than the current one. The version shape is
+ * spelled out rather than left as `*` so the pattern can only match a directory
+ * named the way a package is: a source directory called `<name>_helpers` is not
+ * swept up. There is no `**` prefix, because the package is written at the root
+ * and nowhere else.
+ *
+ * A name FkLua itself would refuse gets `undefined` rather than a pattern built
+ * out of characters that might be glob syntax. This reader is lenient by
+ * design, so it will hand over whatever a half-typed manifest says.
+ *
+ * This is not the same fact as `fklua meta --json`'s `package.dir` and does not
+ * compete with it: that names one directory for one version, and this is a
+ * pattern over all of them, wanted where spawning a process is not an option.
+ */
+export function emittedPackageGlob(fklua:FkluaProject):string|undefined {
+	const name = fklua.mod.name;
+	if (!name || !modNameRE.test(name)) { return undefined; }
+	return `${name}_[0-9]*.[0-9]*.[0-9]*`;
+}
+
+/**
  * Which of the two spellings of the `package` block wins, and what to say when
  * a project used both.
  *
