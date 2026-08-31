@@ -14,7 +14,7 @@ import type { ModInfo, ModPackageScripts } from '../Project/ModInfo';
 // type shared by both sides does not belong in a vscode-only module.
 export type { ModInfo, ModPackageScripts } from '../Project/ModInfo';
 import type { ProjectKind } from '../Project/Project';
-import { fkluaDescriptor, fkluaPackageFile, luaDescriptor, parsePackageBlock, synthesizeInfo } from '../Project/Project';
+import { choosePackageBlock, fkluaDescriptor, fkluaPackageFile, luaDescriptor, packageBlockFromToml, parsePackageBlock, synthesizeInfo } from '../Project/Project';
 import { parseFkluaToml } from '../Project/FkluaToml';
 
 interface AdjustModsDefinition extends vscode.TaskDefinition {
@@ -263,8 +263,13 @@ async function readDescriptor(kind:ProjectKind, uri:vscode.Uri):Promise<ModDescr
 	// The view sorts and groups by version through `semver.compare`, which an
 	// empty string is no use to; the CLI has no such need and leaves it empty.
 	info.version = info.version || "0.0.0";
-	const packageBlock = await readPackageBlock(uri);
-	if (packageBlock) { info.package = packageBlock; }
+	// Same two spellings and the same precedence the CLI applies, through the
+	// same function, so the view never shows settings a command would not use.
+	// It says so and carries on where the CLI would stop: a tree view that
+	// disappeared over a duplicated setting would be the worse failure.
+	const chosen = choosePackageBlock(await readPackageBlock(uri), packageBlockFromToml(fklua));
+	if (chosen.warning) { console.log(`${uri.fsPath}: ${chosen.warning}`); }
+	if (chosen.block) { info.package = chosen.block; }
 	return { info: info, data: fklua.mod.data };
 }
 

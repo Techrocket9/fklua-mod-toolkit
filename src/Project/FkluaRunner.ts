@@ -50,6 +50,36 @@ async function spawnTool(command:string, args:string[], cwd:string, env?:NodeJS.
 	});
 }
 
+/**
+ * `spawnTool` for a tool whose standard output is the answer.
+ *
+ * Standard error still goes straight through: a diagnostic is for the person
+ * running the command, and swallowing it to re-print it later only loses the
+ * ordering.
+ */
+async function spawnCapture(command:string, args:string[], cwd:string, env?:NodeJS.ProcessEnv) {
+	return new Promise<{code:number; stdout:string}>((resolve, reject)=>{
+		const proc = spawn(command, args, {
+			shell: false,
+			windowsHide: true,
+			stdio: ["ignore", "pipe", "inherit"],
+			cwd: cwd,
+			env: env ? Object.assign({}, process.env, env) : process.env,
+		});
+		let stdout = "";
+		proc.stdout.setEncoding("utf8");
+		proc.stdout.on("data", (chunk:string)=>{ stdout += chunk; });
+		proc.on('error', reject);
+		proc.on("close", (code, signal)=>{
+			if (code !== null) {
+				resolve({code: code, stdout: stdout});
+			} else {
+				reject(new Error(signal?.toString()));
+			}
+		});
+	});
+}
+
 export async function runFklua(project:ModProject, args:string[], options?:{cwd?:string}) {
 	const config = await getFkluaConfig();
 	const code = await spawnTool(
@@ -65,6 +95,117 @@ export async function runFklua(project:ModProject, args:string[], options?:{cwd?
 		process.exit(code);
 	}
 	return code;
+}
+
+/**
+ * One block of `fklua meta --json`'s project description.
+ *
+ * `manifest` and `effective` are the same field set before and after the
+ * defaults `fklua mod` applies, so the two can be compared directly. Every
+ * field is always present: a string the author left out is `""`, and the list
+ * and map fields are empty rather than absent.
+ */
+export interface FkluaMetaProject {
+	name: string
+	version: string
+	title: string
+	author: string
+	description: string
+	factorio_version: string
+	data: string
+	dependencies: string[]
+	api: string
+	lang: string[]
+	gc: string
+	data_module: string
+	stages: {[key:string]: string[]}
+	scenarios: {[key:string]: string[]}
+}
+
+/** The Go guest layout. Paths are relative to the project root. */
+export interface FkluaMetaGoGuest {
+	dir: string
+	wasm: string
+	bindings: string
+}
+
+/** The Rust guest layout. Paths are relative to the project root. */
+export interface FkluaMetaRustGuest {
+	dir: string
+	crate: string
+	crate_dir: string
+	wasm: string
+	bindings: string
+}
+
+/**
+ * The document `fklua meta --json` writes, which is FkLua describing its own
+ * project so that a driver does not have to derive it a second time.
+ *
+ * The five top-level keys are always present. `guest` has one entry per
+ * language in `effective.lang` and no key at all for a language this project
+ * does not build.
+ */
+export interface FkluaMeta {
+	/** The compiler version, the string `fklua version` prints. */
+	fklua: string
+	/** The manifest as written, with `""` where the author wrote nothing. */
+	manifest: FkluaMetaProject
+	/** The same fields after every default `fklua mod` applies. */
+	effective: FkluaMetaProject
+	/** `<name>_<version>` and the same name with `.zip`. */
+	package: {
+		dir: string
+		zip: string
+	}
+	guest: {
+		go?: FkluaMetaGoGuest
+		rust?: FkluaMetaRustGuest
+	}
+}
+
+/**
+ * Ask fklua to describe this project, or find out that it cannot.
+ *
+ * THIS IS THE AUTHORITY on everything it reports. The toolkit derives the same
+ * facts from `fklua.toml` itself, and a second implementation of a rule is a
+ * second chance to be wrong: an absent `[fklua] gc` means LEAKING and the
+ * derivation guessed otherwise for a while, which is the reason this command
+ * exists. Where the two disagree, this wins.
+ *
+ * `undefined` means the installed fklua predates the command (exit 2, "unknown
+ * command"), and the caller falls back to its own derivation. Any other failure
+ * stops the run: fklua has already said why on standard error, and a build that
+ * carried on would fail later and less clearly.
+ */
+export async function fkluaMeta(project:ModProject):Promise<FkluaMeta|undefined> {
+	const config = await getFkluaConfig();
+	const command = config.path ?? "fklua";
+	const result = await spawnCapture(
+		command, ["meta", "--json"],
+		project.dir,
+		config.apiDir ? { FKLUA_API_DIR: config.apiDir } : undefined
+	).catch((error)=>{
+		console.log(`Failed to run \`${command}\`: ${error}`);
+		process.exit(1);
+	});
+
+	// Exit 2 is fklua's code for a command it does not have. Everything this
+	// would have answered has a built-in derivation to fall back on.
+	if (result.code === 2) {
+		console.log(`This \`${command}\` has no \`meta\` command; reading fklua.toml directly instead`);
+		return undefined;
+	}
+	if (result.code !== 0) {
+		console.log(`\`${command} meta --json\` returned with code ${result.code}: the message above is fklua's`);
+		process.exit(1);
+	}
+	try {
+		return JSON.parse(result.stdout) as FkluaMeta;
+	} catch (error) {
+		console.log(`\`${command} meta --json\` did not write a JSON document: ${error}`);
+		process.exit(1);
+	}
 }
 
 /**
@@ -116,25 +257,43 @@ async function requireGuestDir(dir:string, lang:string) {
  * Every flag here is load-bearing and comes from FkLua (`internal/guest`):
  * `-target=wasm-unknown` is the only feature set FkLua can compile,
  * `-scheduler=none` because a Factorio tick cannot block, `-opt=2` because
- * TinyGo's default optimises for size, and the gc flag must agree with the
- * manifest or `fklua mod` refuses the guest at package time.
+ * TinyGo's default optimises for size, and the gc flag must agree with the mode
+ * the package is built in or `fklua mod` refuses the guest at package time.
  *
  * `wasmDir` overrides where the artifact is written. Without it each language
  * keeps its own convention, which is what `fklua init`'s own instructions and
  * cargo respectively produce.
+ *
+ * `meta` is `fklua meta --json` for this project and is authoritative wherever
+ * it speaks. Every derivation it replaces is kept below, marked, for the
+ * installed fklua that is too old to answer.
  */
-export async function doFkluaGuestBuild(project:ModProject, options?:{wasmDir?:string}):Promise<string> {
+export async function doFkluaGuestBuild(project:ModProject, options?:{wasmDir?:string; meta?:FkluaMeta}):Promise<string> {
 	const info = project.info;
-	const lang = project.fklua?.fklua.lang?.[0] ?? "go";
-	// FkLua's runMod starts from `luagen.GCLeaking` and only moves off it when
-	// the manifest key is non-empty, so an absent key means leaking here too.
-	const collected = project.fklua?.fklua.gc === "collected";
+	const meta = options?.meta;
+	// COMPAT FALLBACK below each `??`: `fklua meta` is the authority on the
+	// language and on the gc mode, and answers both from the same code `fklua
+	// mod` runs. FkLua's runMod starts from `luagen.GCLeaking` and only moves
+	// off it when the manifest key is non-empty, so an absent key means leaking
+	// here too.
+	const lang = meta?.effective.lang?.[0] ?? project.fklua?.fklua.lang?.[0] ?? "go";
+	const collected = meta ?
+		meta.effective.gc === "collected" :
+		project.fklua?.fklua.gc === "collected";
 
 	switch (lang) {
 		case "go": {
-			const guestDir = path.join(project.dir, "guest", "go");
+			// COMPAT FALLBACK: meta names the guest directory and the
+			// conventional artifact, both from the constants `fklua init` and
+			// `fklua lock` use. `wasmDir` still moves where the artifact is
+			// WRITTEN: meta says what it is called, not where a caller that must
+			// not touch the project tree has to put it.
+			const guestDir = path.resolve(project.dir, meta?.guest.go?.dir ?? path.join("guest", "go"));
 			await requireGuestDir(guestDir, "go");
-			const wasm = path.join(options?.wasmDir ?? project.dir, `${info.name}.wasm`);
+			const artifact = meta?.guest.go?.wasm ?? `${info.name}.wasm`;
+			const wasm = options?.wasmDir ?
+				path.join(options.wasmDir, path.basename(artifact)) :
+				path.resolve(project.dir, artifact);
 			const args = [
 				"build",
 				"-target=wasm-unknown",
@@ -153,7 +312,8 @@ export async function doFkluaGuestBuild(project:ModProject, options?:{wasmDir?:s
 		}
 
 		case "rust": {
-			const guestDir = path.join(project.dir, "guest", "rust");
+			// COMPAT FALLBACK: meta names this directory too.
+			const guestDir = path.resolve(project.dir, meta?.guest.rust?.dir ?? path.join("guest", "rust"));
 			await requireGuestDir(guestDir, "rust");
 			const args = ["build", "--release", "--target", "wasm32-unknown-unknown"];
 			// `fk/fkgc` is the whole of the Rust collector -- no import, no gc
@@ -170,12 +330,15 @@ export async function doFkluaGuestBuild(project:ModProject, options?:{wasmDir?:s
 				console.log(`cargo build returned with code ${code}`);
 				process.exit(code);
 			}
-			const artifact = rustGuestArtifact(info.name);
-			const built = path.join(guestDir, "target", "wasm32-unknown-unknown", "release", artifact);
+			// COMPAT FALLBACK: meta names the artifact a release build writes,
+			// with the cdylib's dash-to-underscore mangling already applied.
+			const built = meta?.guest.rust ?
+				path.resolve(project.dir, meta.guest.rust.wasm) :
+				path.join(guestDir, "target", "wasm32-unknown-unknown", "release", rustGuestArtifact(info.name));
 			if (!options?.wasmDir) { return built; }
 			// cargo decides where it writes; a caller that asked for the artifact
 			// elsewhere gets a copy rather than a rearranged target directory.
-			const wasm = path.join(options.wasmDir, artifact);
+			const wasm = path.join(options.wasmDir, path.basename(built));
 			await fsp.mkdir(options.wasmDir, {recursive: true});
 			await fsp.copyFile(built, wasm);
 			return wasm;
@@ -198,9 +361,14 @@ export async function doFkluaGuestBuild(project:ModProject, options?:{wasmDir?:s
  *
  * `wasmDir` moves the guest artifact off its conventional location, for the
  * callers that must not write anything into the project tree.
+ *
+ * This is the top of the build path, and the one place `fklua meta` is asked:
+ * a command spawns it once here and the answer is threaded down, rather than
+ * every derivation spawning its own.
  */
 export async function doFkluaMod(project:ModProject, options:{zip?:boolean; outdir?:string; wasmDir?:string}) {
-	const wasm = await doFkluaGuestBuild(project, {wasmDir: options.wasmDir});
+	const meta = await fkluaMeta(project);
+	const wasm = await doFkluaGuestBuild(project, {wasmDir: options.wasmDir, meta: meta});
 	const args = ["mod", wasm];
 	if (options.zip) { args.push("--zip"); }
 	if (options.outdir) { args.push("-o", options.outdir); }
@@ -208,6 +376,9 @@ export async function doFkluaMod(project:ModProject, options:{zip?:boolean; outd
 
 	const info = project.info;
 	const outdir = path.resolve(project.dir, options.outdir ?? ".");
-	const name = `${info.name}_${info.version}`;
-	return path.join(outdir, options.zip ? `${name}.zip` : name);
+	// COMPAT FALLBACK: meta spells the package name with `fklua mod`'s own
+	// `Package.DirName`, so it is the authority on what was just written.
+	const dir = meta?.package.dir ?? `${info.name}_${info.version}`;
+	const zip = meta?.package.zip ?? `${dir}.zip`;
+	return path.join(outdir, options.zip ? zip : dir);
 }

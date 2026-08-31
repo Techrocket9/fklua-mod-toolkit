@@ -1,6 +1,6 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import type { ModInfo } from "./ModInfo.ts";
+import type { ModInfo, ModPackageScripts } from "./ModInfo.ts";
 import type { FkluaProject } from "./FkluaToml.ts";
 import { parseFkluaToml } from "./FkluaToml.ts";
 
@@ -11,11 +11,13 @@ export const luaDescriptor = "info.json";
 /**
  * The FMTK-side companion to `fklua.toml`.
  *
- * A separate file rather than a `[fmtk]` section, because fklua rejects any
- * key or section it does not know: the toolkit cannot put its own settings in
- * the manifest without breaking every fklua command.
+ * The manifest's own `[tool.fmtk]` namespace carries the same settings and is
+ * the shorter spelling, but this file is the complete one: `extra` is a list of
+ * objects and the flat subset `fklua.toml` is written in cannot say that.
  */
 export const fkluaPackageFile = "fmtk.json";
+/** The section of `fklua.toml` the same settings may be written in instead. */
+export const fkluaFmtkSection = "[tool.fmtk]";
 
 export interface ModProject {
 	/** Which descriptor this project was found by. `fklua` is the default mode. */
@@ -24,7 +26,7 @@ export interface ModProject {
 	dir: string
 	/** Absolute path of `fklua.toml` or `info.json`. */
 	descriptorPath: string
-	/** For `fklua`, synthesized from `[mod]` plus `fmtk.json`. */
+	/** For `fklua`, synthesized from `[mod]` plus `[tool.fmtk]` or `fmtk.json`. */
 	info: ModInfo
 	/** Absolute; where `fmtk datestamp`/`fmtk version` read and write. */
 	changelogPath: string
@@ -47,6 +49,93 @@ async function exists(file:string) {
 export function parsePackageBlock(text:string):ModInfo["package"]|undefined {
 	if (text.trim() === "") { return undefined; }
 	return JSON.parse(text) as ModInfo["package"];
+}
+
+/** `package` keys whose value in `[tool.fmtk]` is a string list. */
+const tomlListKeys = ["ignore", "gallery"] as const;
+/** `package` keys whose value in `[tool.fmtk]` is a bare `true` or `false`. */
+const tomlBooleanKeys = [
+	"prune_gallery", "no_git_push", "no_git_tag", "no_portal_upload", "sync_portal_details",
+] as const;
+/** `package` keys whose value in `[tool.fmtk]` is a quoted string. */
+const tomlStringKeys = ["readme", "faq", "datestamp_format", "git_publish_branch"] as const;
+
+/**
+ * The `package` block a manifest's `[tool.fmtk]` namespace spells, if any.
+ *
+ * Pure, and shared with the VS Code side so the view reads the same settings
+ * the CLI acts on. `extra` is deliberately absent: it is a list of objects and
+ * the flat `key = value` subset `fklua.toml` is written in has no way to say
+ * one, so a project that needs it keeps an `fmtk.json`.
+ *
+ * A key whose value is the wrong shape is skipped rather than coerced, and
+ * `undefined` comes back when the namespace contributed nothing at all, which
+ * is what lets a caller tell "no section" from "a section that set something".
+ */
+export function packageBlockFromToml(fklua:FkluaProject):ModInfo["package"]|undefined {
+	const block:ModInfo["package"]&{} = {};
+	let any = false;
+
+	for (const key of tomlListKeys) {
+		const value = fklua.fmtk.values[key];
+		if (Array.isArray(value)) { block[key] = value; any = true; }
+	}
+	for (const key of tomlBooleanKeys) {
+		const value = fklua.fmtk.values[key];
+		if (typeof value === "boolean") { block[key] = value; any = true; }
+	}
+	for (const key of tomlStringKeys) {
+		const value = fklua.fmtk.values[key];
+		if (typeof value === "string") { block[key] = value; any = true; }
+	}
+
+	const scripts:ModPackageScripts = {};
+	let anyScript = false;
+	for (const key of Object.keys(fklua.fmtk.scripts)) {
+		const value = fklua.fmtk.scripts[key];
+		if (typeof value === "string") { scripts[key] = value; anyScript = true; }
+	}
+	if (anyScript) { block.scripts = scripts; any = true; }
+
+	const markdown:(ModInfo["package"]&{})["markdown"]&{} = {};
+	let anyMarkdown = false;
+	const md = fklua.fmtk.markdown;
+	if (typeof md["strip_first_header"] === "boolean") {
+		markdown.strip_first_header = md["strip_first_header"];
+		anyMarkdown = true;
+	}
+	if (typeof md["images"] === "string") {
+		markdown.images = md["images"] as "gallery"|"url";
+		anyMarkdown = true;
+	}
+	if (typeof md["links"] === "string") {
+		markdown.links = md["links"] as "url";
+		anyMarkdown = true;
+	}
+	if (typeof md["base_url"] === "string") { markdown.base_url = md["base_url"]; anyMarkdown = true; }
+	if (typeof md["url_match"] === "string") { markdown.url_match = md["url_match"]; anyMarkdown = true; }
+	if (anyMarkdown) { block.markdown = markdown; any = true; }
+
+	return any ? block : undefined;
+}
+
+/**
+ * Which of the two spellings of the `package` block wins, and what to say when
+ * a project used both.
+ *
+ * `fmtk.json` wins ENTIRELY and the two are never merged: a merge would make
+ * the effective settings a thing no single file states, and a key removed from
+ * one place would go on applying from the other. One file is read, and the
+ * other is reported so nobody wonders which was in effect.
+ */
+export function choosePackageBlock(fromJson:ModInfo["package"]|undefined, fromToml:ModInfo["package"]|undefined) {
+	if (fromJson && fromToml) {
+		return {
+			block: fromJson,
+			warning: `WARNING: package settings are in both ${fkluaPackageFile} and ${fkluaFmtkSection} of ${fkluaDescriptor}: ${fkluaPackageFile} is used in full and ${fkluaFmtkSection} is ignored`,
+		};
+	}
+	return { block: fromJson ?? fromToml, warning: undefined };
 }
 
 async function readPackageBlock(dir:string):Promise<ModInfo["package"]|undefined> {
@@ -100,8 +189,9 @@ export async function resolveProject(dir:string = process.cwd()):Promise<ModProj
 			process.exit(1);
 		}
 		const info = synthesizeInfo(fklua);
-		const packageBlock = await readPackageBlock(root);
-		if (packageBlock) { info.package = packageBlock; }
+		const chosen = choosePackageBlock(await readPackageBlock(root), packageBlockFromToml(fklua));
+		if (chosen.warning) { console.log(chosen.warning); }
+		if (chosen.block) { info.package = chosen.block; }
 
 		// The changelog only reaches the zip if it is inside the `[mod] data`
 		// include tree -- FkLua has no changelog handling of its own and copies

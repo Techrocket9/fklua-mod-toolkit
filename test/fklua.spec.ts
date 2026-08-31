@@ -5,7 +5,7 @@ import { test, suite, after } from "node:test";
 import assert from 'node:assert/strict';
 import { forkTest, forkTestFails } from "./util.ts";
 import { parseFkluaToml, setFkluaTomlVersion } from "../src/Project/FkluaToml.ts";
-import { resolveProject } from "../src/Project/Project.ts";
+import { packageBlockFromToml, resolveProject } from "../src/Project/Project.ts";
 import { doFkluaGuestBuild, rustCrateName, rustGuestArtifact } from "../src/Project/FkluaRunner.ts";
 
 const fmtk = path.join(import.meta.dirname, '../dist/fmtk-cli.js');
@@ -35,6 +35,29 @@ lang = ["go"]
 gc = "collected"
 `;
 
+const fixtureToolSection =
+`
+[tool.fmtk]
+datestamp_format = "factorioDate"
+readme = "docs/readme.md"
+git_publish_branch = "release"
+ignore = ["*.md", "notes/**"]
+gallery = ["screenshots/*.png"]
+no_git_push = true
+prune_gallery = false
+
+[tool.fmtk.scripts]
+compile = "echo compiling"
+prepackage = "echo packing"
+
+[tool.fmtk.markdown]
+strip_first_header = false
+images = "url"
+links = "url"
+base_url = "https://example.invalid/"
+url_match = "^https:"
+`;
+
 const fixtureChangelog =
 `---------------------------------------------------------------------------------------------------
 Version: 1.2.3
@@ -58,9 +81,38 @@ async function makeProject(options?:{toml?:string; fmtkjson?:object; changelog?:
 	return dir;
 }
 
+// The stub answers `meta --json` the way the real one does, from the fixture
+// manifest in its own working directory: an absent `gc` key reads as leaking,
+// which is fklua's rule and not the toolkit's. FMTK_TEST_META_GC overrides that
+// so a test can make meta and the manifest DISAGREE, and FMTK_TEST_META_UNKNOWN
+// makes it behave like an fklua from before the command existed.
 const fkluaStub =
 `#!/bin/sh
 { echo "TOOL:fklua"; for a in "$@"; do echo "$a"; done; echo "END"; } >> "$FMTK_TEST_LOG"
+if [ "$1" = "meta" ]; then
+	if [ "$FMTK_TEST_META_UNKNOWN" = "1" ]; then
+		echo 'unknown command "meta"' >&2
+		exit 2
+	fi
+	gc="$FMTK_TEST_META_GC"
+	if [ -z "$gc" ]; then
+		gc=$(sed -n 's/^[[:space:]]*gc[[:space:]]*=[[:space:]]*"\\([^"]*\\)".*$/\\1/p' fklua.toml | head -1)
+	fi
+	if [ -z "$gc" ]; then gc="leaking"; fi
+	n="$FMTK_TEST_MODNAME"
+	v="$FMTK_TEST_MODVERSION"
+	f='"description":"","factorio_version":"2.0","data":"","dependencies":[],"api":"2.0.77","lang":["go"],"data_module":"","stages":{},"scenarios":{}'
+	cat <<EOF
+{
+"fklua": "0.1.0",
+"manifest": {"name":"$n","version":"$v","title":"$n","author":"","gc":"$gc",$f},
+"effective": {"name":"$n","version":"$v","title":"$n","author":"unknown","gc":"$gc",$f},
+"package": {"dir":"\${n}_\${v}","zip":"\${n}_\${v}.zip"},
+"guest": {"go":{"dir":"guest/go","wasm":"$n.wasm","bindings":"guest/go/fkapi/fkapi.go"}}
+}
+EOF
+	exit 0
+fi
 out="."
 zip=0
 prev=""
@@ -96,8 +148,10 @@ async function makeStubs() {
 	return { bin: bin, log: path.join(bin, "calls.log") };
 }
 
-function stubEnv(stubs:{bin:string; log:string}, name:string, version:string) {
+function stubEnv(stubs:{bin:string; log:string}, name:string, version:string, meta?:{gc?:string; unknown?:boolean}) {
 	return Object.assign({}, process.env, {
+		FMTK_TEST_META_GC: meta?.gc ?? "",
+		FMTK_TEST_META_UNKNOWN: meta?.unknown ? "1" : "",
 		PATH: `${stubs.bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
 		// point FMTK_CONFIG at a file that does not exist, so a developer's own
 		// ~/.fmtk/config.json cannot reach into these runs
@@ -186,6 +240,59 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			].join("\n"));
 			assert.deepEqual(p.stages, {data: ["proto"], settings: []});
 			assert.deepEqual(p.scenarios, {freeplay: ["scen"]});
+		});
+
+		await test('[tool.fmtk] takes strings, lists and bare booleans', ()=>{
+			const p = parseFkluaToml(fixtureToml + fixtureToolSection);
+			// the sections fklua reads are untouched by the namespace beside them
+			assert.equal(p.mod.name, "testmod");
+			assert.equal(p.fklua.gc, "collected");
+
+			assert.equal(p.fmtk.values["datestamp_format"], "factorioDate");
+			assert.deepEqual(p.fmtk.values["ignore"], ["*.md", "notes/**"]);
+			assert.equal(p.fmtk.values["no_git_push"], true);
+			assert.equal(p.fmtk.values["prune_gallery"], false);
+			assert.equal(p.fmtk.scripts["compile"], "echo compiling");
+			assert.equal(p.fmtk.markdown["strip_first_header"], false);
+			assert.equal(p.fmtk.markdown["images"], "url");
+		});
+
+		await test('no [tool.fmtk] is no package block at all', ()=>{
+			const p = parseFkluaToml(fixtureToml);
+			assert.deepEqual(p.fmtk, {values: {}, scripts: {}, markdown: {}});
+			assert.equal(packageBlockFromToml(p), undefined);
+		});
+
+		await test('packageBlockFromToml maps every key it can express', ()=>{
+			const block = packageBlockFromToml(parseFkluaToml(fixtureToml + fixtureToolSection));
+			assert.deepEqual(block, {
+				ignore: ["*.md", "notes/**"],
+				gallery: ["screenshots/*.png"],
+				prune_gallery: false,
+				no_git_push: true,
+				readme: "docs/readme.md",
+				datestamp_format: "factorioDate",
+				git_publish_branch: "release",
+				scripts: {compile: "echo compiling", prepackage: "echo packing"},
+				markdown: {
+					strip_first_header: false,
+					images: "url",
+					links: "url",
+					base_url: "https://example.invalid/",
+					url_match: "^https:",
+				},
+			});
+		});
+
+		await test('a [tool.fmtk] key of the wrong shape is skipped, not coerced', ()=>{
+			const block = packageBlockFromToml(parseFkluaToml([
+				"[tool.fmtk]",
+				`no_git_push = "yes"`,
+				`ignore = "*.md"`,
+				`readme = ["a", "b"]`,
+				`no_git_tag = true`,
+			].join("\n")));
+			assert.deepEqual(block, {no_git_tag: true});
 		});
 
 		await test('setFkluaTomlVersion changes one line and no other byte', ()=>{
@@ -291,6 +398,28 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			assert.equal(project.info.package?.scripts?.compile, "echo compiling");
 		});
 
+		await test('[tool.fmtk] becomes the package block with no sidecar', async ()=>{
+			const dir = await makeProject({toml: fixtureToml + fixtureToolSection});
+			const project = await resolveProject(dir);
+			assert.equal(project.info.package?.datestamp_format, "factorioDate");
+			assert.equal(project.info.package?.no_git_push, true);
+			assert.equal(project.info.package?.scripts?.compile, "echo compiling");
+			assert.equal(project.info.package?.markdown?.base_url, "https://example.invalid/");
+		});
+
+		await test('fmtk.json wins outright over [tool.fmtk]', async ()=>{
+			// No merging: the sidecar is used in full, so a key only the
+			// manifest sets does not leak through.
+			const dir = await makeProject({
+				toml: fixtureToml + fixtureToolSection,
+				fmtkjson: {datestamp_format: "isoDate"},
+			});
+			const project = await resolveProject(dir);
+			assert.equal(project.info.package?.datestamp_format, "isoDate");
+			assert.equal(project.info.package?.no_git_push, undefined);
+			assert.equal(project.info.package?.scripts, undefined);
+		});
+
 		await test('fmtk.json is ignored for a lua project', async ()=>{
 			const dir = await tempdir("fmtk-lua-");
 			await fsp.writeFile(path.join(dir, "info.json"), JSON.stringify({name: "luamod", version: "0.0.1"}));
@@ -376,6 +505,19 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			assert.match(result.stdout.toString("utf8"), /WARNING: changelog\.txt is outside the \[mod\] data tree/);
 		});
 
+		await test('datestamp says which of the two package blocks it used', async ()=>{
+			const dir = await makeProject({
+				toml: fixtureToml + fixtureToolSection,
+				fmtkjson: {datestamp_format: "factorioDate"},
+			});
+			const result = await forkTest(fmtk, ["datestamp"], {cwd: dir});
+			assert.match(result.stdout.toString("utf8"),
+				/WARNING: package settings are in both fmtk\.json and \[tool\.fmtk\] of fklua\.toml/);
+			// and it is the sidecar's format that was applied
+			const changelog = await fsp.readFile(path.join(dir, "data", "changelog.txt"), "utf8");
+			assert.match(changelog, /Date: \d{2}\. \d{2}\. \d{4}/);
+		});
+
 		await test('version bumps fklua.toml and prepends a changelog stanza', async ()=>{
 			const dir = await makeProject();
 			await forkTest(fmtk, ["version"], {cwd: dir});
@@ -417,8 +559,11 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			await forkTest(fmtk, ["build"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
 
 			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
-			assert.deepEqual(calls.map(c=>c.tool), ["tinygo", "fklua"]);
-			assert.deepEqual(calls[0].args, [
+			// `meta` first and once: the build path asks fklua to describe the
+			// project before it derives anything from the manifest itself.
+			assert.deepEqual(calls.map(c=>c.tool), ["fklua", "tinygo", "fklua"]);
+			assert.deepEqual(calls[0].args, ["meta", "--json"]);
+			assert.deepEqual(calls[1].args, [
 				"build",
 				"-target=wasm-unknown",
 				"-scheduler=none",
@@ -427,7 +572,7 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 				"-o", path.join(dir, "testmod.wasm"),
 				".",
 			]);
-			assert.deepEqual(calls[1].args, ["mod", path.join(dir, "testmod.wasm")]);
+			assert.deepEqual(calls[2].args, ["mod", path.join(dir, "testmod.wasm")]);
 		});
 
 		await test('build honours `gc = "leaking"`', async ()=>{
@@ -436,7 +581,7 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			await forkTest(fmtk, ["build"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
 
 			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
-			assert.ok(calls[0].args.includes("-gc=leaking"), calls[0].args.join(" "));
+			assert.ok(calls[1].args.includes("-gc=leaking"), calls[1].args.join(" "));
 		});
 
 		await test('build leaks when the manifest has no gc key', async ()=>{
@@ -447,7 +592,39 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			await forkTest(fmtk, ["build"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
 
 			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
-			assert.ok(calls[0].args.includes("-gc=leaking"), calls[0].args.join(" "));
+			assert.ok(calls[1].args.includes("-gc=leaking"), calls[1].args.join(" "));
+		});
+
+		await test('`fklua meta` outranks the manifest on gc', async ()=>{
+			// The manifest says collected and meta says leaking. meta is fklua
+			// answering about its own rules, so it is the one the build follows:
+			// this is the disagreement the command was added to settle.
+			const dir = await makeProject();
+			const stubs = await makeStubs();
+			await forkTest(fmtk, ["build"],
+				{cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3", {gc: "leaking"})});
+
+			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
+			assert.deepEqual(calls[0].args, ["meta", "--json"]);
+			assert.ok(calls[1].args.includes("-gc=leaking"), calls[1].args.join(" "));
+			assert.ok(!calls[1].args.includes("-gc=custom"), calls[1].args.join(" "));
+		});
+
+		await test('build falls back when this fklua has no `meta`', async ()=>{
+			// An fklua from before the command exits 2 on it, and the built-in
+			// derivation takes over: the manifest says collected, so this build
+			// collects, and the package is still produced.
+			const dir = await makeProject();
+			const stubs = await makeStubs();
+			await forkTest(fmtk, ["build"],
+				{cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3", {unknown: true})});
+
+			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
+			assert.deepEqual(calls.map(c=>c.tool), ["fklua", "tinygo", "fklua"]);
+			assert.ok(calls[1].args.includes("-gc=custom"), calls[1].args.join(" "));
+			assert.deepEqual(calls[2].args, ["mod", path.join(dir, "testmod.wasm")]);
+			// and the package the fallback named is the one that was written
+			await fsp.access(path.join(dir, "testmod_1.2.3", "info.json"));
 		});
 
 		await test('build runs the compile and prepackage hooks', async ()=>{
@@ -471,8 +648,9 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			const result = await forkTest(fmtk, ["package"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
 
 			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
-			assert.deepEqual(calls.map(c=>c.tool), ["tinygo", "fklua"]);
-			assert.deepEqual(calls[1].args, ["mod", path.join(dir, "testmod.wasm"), "--zip", "-o", "."]);
+			assert.deepEqual(calls.map(c=>c.tool), ["fklua", "tinygo", "fklua"]);
+			assert.deepEqual(calls[0].args, ["meta", "--json"]);
+			assert.deepEqual(calls[2].args, ["mod", path.join(dir, "testmod.wasm"), "--zip", "-o", "."]);
 			assert.match(result.stdout.toString("utf8"),
 				new RegExp(`Built .*testmod_1\\.2\\.3\\.zip`));
 			await fsp.access(path.join(dir, "testmod_1.2.3.zip"));

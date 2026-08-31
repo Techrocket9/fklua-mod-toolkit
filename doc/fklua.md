@@ -20,11 +20,19 @@ A project with no `fklua.toml` keeps the upstream behaviour unchanged: `info.jso
 
 Every `fklua` invocation runs with the project root as its working directory, because `fklua` reads `fklua.toml` from the current directory and does not search upwards.
 
+## Where the effective settings come from
+
+`fklua meta --json` describes a project as one JSON document: the manifest as written, the same fields after every default `fklua` applies, the package name, and where the guest and its build artifacts live.
+
+On the build path the toolkit asks for that document once per command and treats it as authoritative. The mod identity, the garbage collection mode a guest is compiled with, the wasm the guest build produces and the name of the package that comes out are all taken from it, so there is one answer to each of those questions and `fklua` gives it.
+
+An installed `fklua` too old to have the command says so, and the toolkit reads `fklua.toml` itself instead and derives the same values. That path is a compatibility fallback and prints a line saying it was taken. Commands that touch no build output, `fmtk version` and `fmtk datestamp`, read the manifest directly and work whether or not `fklua` is installed at all.
+
 ## Commands
 
 `fmtk bindings` runs `fklua gen-bindings` to regenerate the guest bindings for the API version pinned in `fklua.toml`.
 
-`fmtk build` builds the guest to WebAssembly and then runs `fklua mod`, producing the package directory `<name>_<version>/`. The garbage collection mode of that build comes from `gc` in the `[fklua]` section: `"collected"` builds with FkLua's collector, and any other value, an absent key included, builds leaking. That is the same rule `fklua` applies, and the two have to agree or `fklua mod` refuses the guest.
+`fmtk build` builds the guest to WebAssembly and then runs `fklua mod`, producing the package directory `<name>_<version>/`. The garbage collection mode of that build is the one `fklua` reports for the project: `"collected"` builds with FkLua's collector, and any other value, an absent `gc` key included, builds leaking. The guest and the package have to agree on it or `fklua mod` refuses the guest, which is why the mode is asked for rather than worked out twice.
 
 `fmtk package` builds the same way but asks for an archive (`fklua mod --zip`), producing `<name>_<version>.zip`. The archive is written by FkLua, so its contents and layout are exactly what FkLua ships.
 
@@ -46,17 +54,55 @@ FkLua has no changelog or locale handling of its own, so a `changelog.txt` at th
 
 The mod portal rejects releases containing `.exe`, `.bat`, `.ps1`, `.sh` or `.py` files. When the toolkit builds the zip for a Lua mod it leaves those out; FkLua copies the data tree verbatim, so for an FkLua project the toolkit names any it finds there and packaging continues.
 
-## Package settings in fmtk.json
+## Package settings
 
 For a plain Lua mod, packaging settings live in the `package` block of `info.json`.
 
-`fklua.toml` cannot host them. Its parser rejects any key or section it does not recognise, so toolkit settings written into it would stop `fklua` from loading the project at all.
+An FkLua project has two places to put the same settings, and both are optional. The defaults apply without either.
 
-An FkLua project therefore puts that block in an optional `fmtk.json` beside `fklua.toml`, with the same shape and these keys: `gallery`, `prune_gallery`, `readme`, `faq`, `markdown`, `scripts`, `datestamp_format`, the git options (`no_git_push`, `no_git_tag`, `git_publish_branch`) and the portal options (`no_portal_upload`, `sync_portal_details`).
+### In fklua.toml, under `[tool.fmtk]`
 
-`ignore` and `extra` are the two keys that do not carry over. They select files for a zip the toolkit assembles itself, and an FkLua package is assembled by `fklua mod` instead: its content is what FkLua generates plus the `[mod] data` tree, and nothing the toolkit says can add to or subtract from that. Either key in an `fmtk.json` is reported when packaging or publishing rather than silently doing nothing.
+`fklua` reserves the section `[tool]` and every section named `[tool.<something>]` for the tools that drive it. Everywhere else in `fklua.toml` an unrecognised key is an error, but that namespace is skipped without being read, so the toolkit can keep its settings in the manifest that already describes the project.
 
-The file is optional, and the defaults apply without it.
+The toolkit reads three sections there: `[tool.fmtk]` for the settings themselves, `[tool.fmtk.scripts]` for the script hooks, and `[tool.fmtk.markdown]` for the portal markdown options.
+
+```toml
+[tool.fmtk]
+datestamp_format = "factorioDate"
+gallery = ["screenshots/*.png"]
+no_git_push = true
+
+[tool.fmtk.scripts]
+compile = "make guest"
+
+[tool.fmtk.markdown]
+strip_first_header = false
+base_url = "https://github.com/you/your-mod/blob/main/"
+```
+
+Values take three forms: a quoted string, a list of quoted strings, and a bare `true` or `false`. The keys are `ignore` and `gallery` (lists), `prune_gallery`, `no_git_push`, `no_git_tag`, `no_portal_upload` and `sync_portal_details` (booleans), and `readme`, `faq`, `datestamp_format` and `git_publish_branch` (strings). `[tool.fmtk.markdown]` takes `strip_first_header` (boolean) and `images`, `links`, `base_url` and `url_match` (strings). A key whose value is the wrong shape is skipped rather than guessed at.
+
+`extra` is the one key that cannot be written here. It is a list of objects and `fklua.toml` is written in a flat subset with no way to spell one, so a project that needs `extra` keeps an `fmtk.json`.
+
+### In an fmtk.json sidecar
+
+`fmtk.json` sits beside `fklua.toml` and holds the same `package` block a Lua mod would put in its `info.json`, with every key including `extra`.
+
+When a project has both a `[tool.fmtk]` section and an `fmtk.json`, the sidecar is used in full and the manifest section is ignored, with a warning naming both. The two are never merged: merged settings would be a state neither file describes, and a key deleted from one place would go on applying from the other.
+
+### What does not carry over
+
+`ignore` and `extra` have no effect on an FkLua package, wherever they are written. They select files for a zip the toolkit assembles itself, and an FkLua package is assembled by `fklua mod` instead: its content is what FkLua generates plus the `[mod] data` tree, and nothing the toolkit says can add to or subtract from that. Either key is reported when packaging or publishing rather than silently doing nothing.
+
+## Build output and version control
+
+A build leaves three kinds of file in the project: the guest wasm at the project root for a Go guest or under `guest/rust/target/` for a Rust one, the package directory `<name>_<version>/`, and the zip `<name>_<version>.zip`. All of them are generated and none belongs in version control.
+
+`fklua init` writes a `.gitignore` covering them when the directory does not already have one. A project started before that, or one whose `.gitignore` came from somewhere else, needs those patterns added by hand.
+
+This matters to `fmtk publish`, which refuses to run with uncommitted changes. An unignored build artifact makes every publish after the first build look like a dirty tree.
+
+`fklua.lock` is generated too but is meant to be committed, and the scaffolded `.gitignore` deliberately leaves it out. It records which API description the bindings were generated from, and `fmtk bindings --check` reads it.
 
 ## Settings
 
@@ -68,7 +114,7 @@ To point at a specific build, set `fklua.path` in the FMTK config file, or `fact
 
 ## Requirements
 
- * `fklua` on `PATH`, or its location given in settings.
+ * `fklua` on `PATH`, or its location given in settings. A build works with any version; one recent enough to have `fklua meta --json` also describes the project, and an older one is read through the compatibility fallback above.
  * TinyGo, for Go guests.
  * A Rust toolchain with the `wasm32-unknown-unknown` target, for Rust guests.
  * Factorio, for the debug adapter and for docs generation, as for any other mod project.

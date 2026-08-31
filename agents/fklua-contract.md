@@ -141,3 +141,72 @@ MIT, `Copyright (c) 2026 Techrocket9`. Repo `https://github.com/Techrocket9/FkLu
 18. Engine axis ≠ pin axis: derive `--factorio-version` from `factorio --version | head -1` when launching the game (Steam Betas branch moves often).
 19. Factorio locks its user directory; headless runs need a private write-data config.ini passed with `-c`.
 20. The `wrote` stdout line is a stable greppable interface.
+
+---
+
+## Update captured 2026-08-30, FkLua master `e47a54d`
+
+Three commits land three surfaces the toolkit now consumes: `8475e71` (the `[tool]` namespace), `4633c53` (`fklua meta --json`), `e47a54d` (`fklua init` scaffolds a `.gitignore`). Everything below was verified live against `bin/fklua` from that tree, not read off the diff. `docs/generated-files.md` "The project, machine-readable: fklua meta" is the FkLua-side page.
+
+### `fklua meta --json` -- a SIXTH machine surface
+
+The list in §1 was complete at `637dba0` and is not any more. Add: **`fklua meta --json` (stdout, one JSON document)**. It is the only one that describes the whole project rather than one verdict, and it is now the authority on the build path -- §2's table and the toolkit's own `FkluaToml.ts` are the spawn-free MIRROR for the view and the fallback for an older binary, not the source of truth.
+
+Exit contract, verified:
+
+| Invocation | Result |
+|---|---|
+| `fklua meta --json` in a project | exit 0, one JSON doc on stdout, nothing on stderr |
+| `fklua meta` (no `--json`) | exit 1, refuses: "--json is required: this command is a DATA INTERFACE" |
+| `fklua meta --json` with no `fklua.toml` | exit 1, "no fklua.toml here, and this command describes a project rather than guessing one" (NOT the silent flag fallback every sibling command does) |
+| malformed manifest | exit 1, fklua's own parse error verbatim (`fklua meta: fklua.toml: line 3: unknown key "bogus_key" in [mod]`) |
+| an fklua from before the command | exit **2**, `unknown command "meta"` (the ordinary unknown-command path) |
+
+Five always-present top-level keys: `fklua` (version string), `manifest`, `effective`, `package` {`dir`, `zip`}, `guest`.
+
+`manifest` and `effective` carry the identical field set (`name version title author description factorio_version data dependencies api lang gc data_module stages scenarios`), so they diff directly. Absent string keys are `""` (notably `gc: ""`); `dependencies`/`lang` are always arrays and `stages`/`scenarios` always objects, empty not null.
+
+`effective` defaults, which are `runMod`'s own: `title`→name, `author`→`"unknown"`, `lang`→`["go"]`, **`gc` absent→`"leaking"`**, `factorio_version`→the default pin's `major.minor`.
+
+Two nuances worth writing down because both are traps:
+
+1. **`effective.factorio_version` reports the DEFAULT pin's series, not the project's pin.** `[fklua] api` never reaches that field, so a project pinned at a 2.1.x description with no `[mod] factorio_version` key still reports `2.0`. The engine-claim axis and the pin axis stay separate (§5, integrator surprise 18), and this field is the engine axis.
+2. **`manifest.lang` is NORMALIZED, not raw.** `ParseProject` fills an absent `lang` with `["go"]` before `meta` can see it, so `manifest.lang` reports `["go"]` for a file with no `lang` line. Every other `manifest` field is as written. The lost fact is only whether the author typed it; `manifest.gc` genuinely does distinguish "leaking by default" from "leaking on purpose".
+
+`guest` has one key per language in `effective.lang` and NO key for a language the project does not build. Every path is relative to the project root, forward slashes, and every one is built from the scaffold's own constants, so this is the place to read them from rather than re-spelling `guest/go` anywhere. Verified shapes:
+
+```
+"guest": {"go": {"dir":"guest/go", "wasm":"<name>.wasm", "bindings":"guest/go/fkapi/fkapi.go"}}
+"guest": {"rust": {"dir":"guest/rust", "crate":"<name>-guest",
+                   "crate_dir":"guest/rust/<name>-guest",
+                   "wasm":"guest/rust/target/wasm32-unknown-unknown/release/<name>_guest.wasm",
+                   "bindings":"guest/rust/fkapi/src/api.rs"}}
+```
+
+`[tool]` sections never appear in the output.
+
+### The `[tool]` namespace -- the one hole in the hard-error rule
+
+§2's "any unknown key or section is a HARD ERROR" now has exactly one named exception. A section named **`tool`**, or any section whose name starts with **`tool.`** (the dot is load-bearing), is skipped WHOLESALE from its header to the next section header. Not just unknown keys: scalars, lists, and lines that are not `key = value` at all, so a tool may keep richer TOML in there than the flat subset fklua reads.
+
+Still hard errors, by FkLua's own tests: unknown keys in `[mod]`/`[fklua]`/`[stages]`, unknown sections generally, and the near misses `[tools]`, `[toolbox]`, `[tooling]`.
+
+Caveat FkLua names itself: the reader is LINE-BASED, so a line inside a tool section that itself looks like `[section]` ends the tool section like it would anywhere else.
+
+`Project.TOML()` is untouched and never writes one, and `fklua init` does not advertise the namespace. **This is why `fmtk.json` is no longer the only place the toolkit can keep settings**, and CLAUDE.md's fact (2) about the manifest being closed to us is superseded for `[tool.fmtk]` specifically. `extra` still cannot go there: it is a list of objects and the subset cannot spell one.
+
+### `fklua init` scaffolds a `.gitignore`
+
+Written only when the directory has none; an existing one is a NOTICE, not a refusal. Every pattern is anchored with a leading `/`. Contents, verified for a `--lang go,rust` project named `mymod`:
+
+```
+# comment header explaining the anchoring and why fklua.lock is absent
+/mymod.wasm                  # Go guest, where the tinygo -o line puts it
+/guest/rust/target/          # Rust only, from the rustGuestDir constant
+/mymod_*/                    # package dir; glob on the version
+/mymod_*.zip                 # package zip
+```
+
+`fklua.lock` is deliberately NOT ignored and the generated file says so in its own comment: it records which API description the bindings came from and `lock --check` reads it. A name with interior spaces is concatenated literally (`/demo two.wasm`), which is correct because `nameRE` forbids glob metacharacters.
+
+The publish-side consequence is the one that bit us: an untracked `<name>.wasm` at the project root makes every `fmtk publish` after a build see a dirty tree.
