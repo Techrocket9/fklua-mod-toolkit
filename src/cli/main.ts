@@ -8,6 +8,8 @@ import "./settings";
 import "./run";
 import "./datestamp";
 import "./version";
+import "./bindings";
+import "./build";
 import "./package";
 import "./upload";
 import "./details";

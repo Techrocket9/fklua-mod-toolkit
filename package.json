@@ -1,12 +1,11 @@
 {
-  "name": "factoriomod-debug",
-  "displayName": "Factorio Modding Tool Kit",
+  "name": "fklua-mod-toolkit",
+  "displayName": "FkLua Mod Toolkit",
   "version": "2.1.9",
-  "publisher": "justarandomgeek",
-  "description": "Debug Tools for developing Factorio Mods",
+  "publisher": "techrocket9",
+  "description": "Development tools for FkLua and Lua Factorio mods (fork of Factorio Modding Tool Kit)",
   "author": {
-    "name": "justarandomgeek",
-    "email": "justarandomgeek@live.com"
+    "name": "Techrocket9"
   },
   "license": "MIT",
   "keywords": [
@@ -24,10 +23,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/justarandomgeek/vscode-factoriomod-debug.git"
+    "url": "git+https://github.com/Techrocket9/fklua-mod-toolkit.git"
   },
   "bugs": {
-    "url": "https://github.com/justarandomgeek/vscode-factoriomod-debug/issues"
+    "url": "https://github.com/Techrocket9/fklua-mod-toolkit/issues"
   },
   "scripts": {
     "lint": "eslint . --ext ts --flag unstable_native_nodejs_ts_config",
@@ -85,13 +84,13 @@
   "type": "module",
   "main": "dist/fmtk-vscode.js",
   "bin": {
-    "fmtk": "dist/fmtk-cli.js",
-    "factoriomod-debug": "dist/fmtk-cli.js"
+    "fmtk": "dist/fmtk-cli.js"
   },
   "activationEvents": [
     "onDebug",
     "onCommand:workbench.action.tasks.runTask",
     "workspaceContains:**/changelog.txt",
+    "workspaceContains:**/fklua.toml",
     "workspaceContains:**/info.json",
     "workspaceContains:**/control.lua",
     "workspaceContains:**/mod-list.json",
@@ -213,6 +212,15 @@
               }
             }
           },
+          "factorio.fklua.path": {
+            "type": "string",
+            "description": "Path to the fklua executable. Looked up on PATH unless it is a path.",
+            "default": "fklua"
+          },
+          "factorio.fklua.apiDir": {
+            "type": "string",
+            "description": "Sets `FKLUA_API_DIR` for the fklua executable. Needed only for a binary moved away from the checkout it was built in, which can no longer find its bundled Factorio API descriptions."
+          },
           "factorio.docs.generateDocs": {
             "type": "boolean",
             "description": "Generate docs files when selecting a Factorio version.",
@@ -283,6 +291,8 @@
           "command": {
             "type": "string",
             "enum": [
+              "build",
+              "bindings",
               "datestamp",
               "package",
               "version",
@@ -337,6 +347,18 @@
         "category": "Factorio",
         "title": "Open Changelog",
         "icon": "$(versions)"
+      },
+      {
+        "command": "factorio.build",
+        "category": "Factorio",
+        "title": "Build Mod",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "factorio.bindings",
+        "category": "Factorio",
+        "title": "Regenerate Bindings",
+        "icon": "$(references)"
       },
       {
         "command": "factorio.datestamp",
@@ -435,6 +457,14 @@
           "when": "false"
         },
         {
+          "command": "factorio.build",
+          "when": "false"
+        },
+        {
+          "command": "factorio.bindings",
+          "when": "false"
+        },
+        {
           "command": "factorio.datestamp",
           "when": "false"
         },
@@ -466,29 +496,39 @@
           "group": "1_info@1"
         },
         {
+          "command": "factorio.build",
+          "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /fklua/",
+          "group": "2_basic@1"
+        },
+        {
+          "command": "factorio.bindings",
+          "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /fklua/",
+          "group": "2_basic@2"
+        },
+        {
           "command": "factorio.datestamp",
           "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /haschangelog/",
-          "group": "2_basic@2"
+          "group": "2_basic@3"
         },
         {
           "command": "factorio.package",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@3"
+          "group": "2_basic@4"
         },
         {
           "command": "factorio.version",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@4"
+          "group": "2_basic@5"
         },
         {
           "command": "factorio.upload",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@5"
+          "group": "2_basic@6"
         },
         {
           "command": "factorio.details",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@6"
+          "group": "2_basic@7"
         },
         {
           "command": "factorio.publish",
@@ -501,29 +541,39 @@
           "group": "inline@1"
         },
         {
+          "command": "factorio.build",
+          "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /fklua/",
+          "group": "inline@2"
+        },
+        {
+          "command": "factorio.bindings",
+          "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /fklua/",
+          "group": "inline@3"
+        },
+        {
           "command": "factorio.datestamp",
           "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /haschangelog/",
-          "group": "inline@2"
+          "group": "inline@4"
         },
         {
           "command": "factorio.package",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "inline@3"
+          "group": "inline@5"
         },
         {
           "command": "factorio.version",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "inline@4"
+          "group": "inline@6"
         },
         {
           "command": "factorio.upload",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "inline@5"
+          "group": "inline@7"
         },
         {
           "command": "factorio.publish",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "inline@6"
+          "group": "inline@8"
         }
       ],
       "debug/toolBar": [
@@ -652,6 +702,10 @@
           "!blueprint/info.json"
         ],
         "url": "./schema/datainfo.json"
+      },
+      {
+        "fileMatch": "fmtk.json",
+        "url": "./schema/fmtkjson.json"
       },
       {
         "fileMatch": "locale/*/info.json",

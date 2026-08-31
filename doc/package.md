@@ -2,6 +2,8 @@
 
 Mods can be automatically Packaged and Published from the "Factorio Mod Packages" panel (in SCM view by default, View->Open View...-> "Factorio Mod Packages" if you can't find it).
 
+This page describes a mod whose descriptor is `info.json`. For a project built with FkLua the same tasks act on `fklua.toml` and delegate the build and the archive to `fklua`; see [FkLua projects](fklua.md).
+
 ## API Key
 
 Interacting with the Mod Portal requires an API key, which you can create at https://factorio.com/profile. You will be prompted for this key when it is required by tasks, and then it will be stored in the OS keychain (Windows Credential Manager, macOS  Keychain, Linux Secret Service API/libsecret) if available. You can also provide the API key as an environment variable `FACTORIO_UPLOAD_API_KEY` to the cli tool `fmtk`, which will take precedence over the keychain.

@@ -9,56 +9,13 @@ import { platform, tmpdir } from 'os';
 import { default as dotize } from "dotize";
 import type { GitExtension, API as GitAPI } from './git';
 
-interface ModPackageScripts {
-	[key:string]: string|undefined
-	datestamp?: string
-	prepackage?: string
-	version?: string
-	prepublish?: string
-	publish?: string
-	postpublish?: string
-};
-
-export interface ModInfo {
-	// actual Factorio fields:
-	name: string
-	version: string
-	factorio_version: string
-	title: string
-	author: string
-	homepage: string
-	contact: string
-	description: string
-	dependencies: string[]
-
-	// my extensions for packaging:
-	package?: {
-		ignore?: string[]
-		extra?: {
-			root: string
-			glob?: string
-			ignore?: string[]
-		}[]
-		gallery?: string[]
-		prune_gallery?: boolean
-		readme?:string
-		faq?:string
-		markdown?:{
-			strip_first_header?:boolean
-			images?:"gallery"|"url"
-			links?:"url"
-			base_url?:string
-			url_match?:string
-		}
-		datestamp_format?: string
-		no_git_push?: boolean
-		no_git_tag?: boolean
-		git_publish_branch?: string|null
-		no_portal_upload?: boolean
-		sync_portal_details?: boolean
-		scripts?: ModPackageScripts
-	}
-};
+import type { ModInfo, ModPackageScripts } from '../Project/ModInfo';
+// Re-exported from where it lives now: the CLI imports `ModInfo` too, and a
+// type shared by both sides does not belong in a vscode-only module.
+export type { ModInfo, ModPackageScripts } from '../Project/ModInfo';
+import type { ProjectKind } from '../Project/Project';
+import { fkluaDescriptor, fkluaPackageFile, luaDescriptor, parsePackageBlock, synthesizeInfo } from '../Project/Project';
+import { parseFkluaToml } from '../Project/FkluaToml';
 
 interface AdjustModsDefinition extends vscode.TaskDefinition {
 	type: "factorio"
@@ -103,6 +60,20 @@ export async function activateModPackageProvider(context:vscode.ExtensionContext
 	}
 }
 
+/** The task commands `provideTasks` enumerates. `run` and `compile` are resolve-only. */
+type ModTaskCommand = "build"|"bindings"|"datestamp"|"package"|"version"|"upload"|"details"|"publish";
+
+/**
+ * Which tasks each project kind offers, in the order the view menu shows them.
+ *
+ * `build` and `bindings` drive `fklua` and have nothing to do on a mod written
+ * in Lua, so they are not offered there rather than being offered and failing.
+ */
+const modTaskCommands:{[kind in ProjectKind]:readonly ModTaskCommand[]} = {
+	fklua: ["build", "bindings", "datestamp", "package", "version", "upload", "details", "publish"],
+	lua: ["datestamp", "package", "version", "upload", "details", "publish"],
+};
+
 class ModTaskProvider implements vscode.TaskProvider {
 	private readonly context:vscode.ExtensionContext;
 	private readonly modPackages: Map<string, ModPackage>;
@@ -117,54 +88,16 @@ class ModTaskProvider implements vscode.TaskProvider {
 		const latest = ModPackage.latestPackages(this.modPackages.values());
 		for (const modpackage of this.modPackages.values()) {
 			if (!latest.has(modpackage)) { continue; }
-			tasks.push(new vscode.Task(
-				{label: `${modpackage.name}.datestamp`, type: "factorio", modname: modpackage.label, command: "datestamp"},
-				vscode.workspace.getWorkspaceFolder(modpackage.resourceUri) || vscode.TaskScope.Workspace,
-				`${modpackage.name}.datestamp`,
-				"factorio",
-				modpackage.DateStampTask(),
-				[]
-			));
-			tasks.push(new vscode.Task(
-				{label: `${modpackage.name}.package`, type: "factorio", modname: modpackage.label, command: "package"},
-				vscode.workspace.getWorkspaceFolder(modpackage.resourceUri) || vscode.TaskScope.Workspace,
-				`${modpackage.name}.package`,
-				"factorio",
-				modpackage.PackageTask(),
-				[]
-			));
-			tasks.push(new vscode.Task(
-				{label: `${modpackage.name}.version`, type: "factorio", modname: modpackage.label, command: "version"},
-				vscode.workspace.getWorkspaceFolder(modpackage.resourceUri) || vscode.TaskScope.Workspace,
-				`${modpackage.name}.version`,
-				"factorio",
-				modpackage.IncrementTask(),
-				[]
-			));
-			tasks.push(new vscode.Task(
-				{label: `${modpackage.name}.upload`, type: "factorio", modname: modpackage.label, command: "upload"},
-				vscode.workspace.getWorkspaceFolder(modpackage.resourceUri) || vscode.TaskScope.Workspace,
-				`${modpackage.name}.upload`,
-				"factorio",
-				modpackage.PostToPortalTask(),
-				[]
-			));
-			tasks.push(new vscode.Task(
-				{label: `${modpackage.name}.details`, type: "factorio", modname: modpackage.label, command: "details"},
-				vscode.workspace.getWorkspaceFolder(modpackage.resourceUri) || vscode.TaskScope.Workspace,
-				`${modpackage.name}.details`,
-				"factorio",
-				modpackage.DetailsTask(),
-				[]
-			));
-			tasks.push(new vscode.Task(
-				{label: `${modpackage.name}.publish`, type: "factorio", modname: modpackage.label, command: "publish"},
-				vscode.workspace.getWorkspaceFolder(modpackage.resourceUri) || vscode.TaskScope.Workspace,
-				`${modpackage.name}.publish`,
-				"factorio",
-				modpackage.PublishTask(),
-				[]
-			));
+			for (const command of modTaskCommands[modpackage.kind]) {
+				tasks.push(new vscode.Task(
+					{label: `${modpackage.name}.${command}`, type: "factorio", modname: modpackage.label, command: command},
+					vscode.workspace.getWorkspaceFolder(modpackage.resourceUri) || vscode.TaskScope.Workspace,
+					`${modpackage.name}.${command}`,
+					"factorio",
+					modpackage.ExecutionFor(command),
+					[]
+				));
+			}
 		};
 
 		return tasks;
@@ -200,6 +133,17 @@ class ModTaskProvider implements vscode.TaskProvider {
 						return mp.RunTask(task.definition.script, task.definition.scriptArgs);
 					case "compile":
 						return mp.RunTask("compile");
+					case "build":
+						// `fmtk build` has a Lua path too (it runs the `compile`
+						// script), so a hand-written task naming it resolves for
+						// either kind. It is only absent from the view's menu.
+						return mp.BuildTask();
+					case "bindings":
+						if (mp.kind !== "fklua") {
+							return this.ConfigErrorTask(task.definition,
+								`\`bindings\` is an FkLua project task, and mod "${mp.name}" has no ${fkluaDescriptor}`);
+						}
+						return mp.BindingsTask();
 					case "datestamp":
 						return mp.DateStampTask();
 					case "package":
@@ -275,18 +219,71 @@ class ModTaskProvider implements vscode.TaskProvider {
 	}
 }
 
+interface ModDescriptor {
+	info: ModInfo
+	/** `[mod] data`, the FkLua include tree, when the manifest names one. */
+	data?: string
+}
+
+/**
+ * Read the `package` block an FkLua project keeps beside its manifest.
+ *
+ * Absent is the ordinary case and a half-typed sidecar must not take the tree
+ * view down with it, so both are silent here: `fmtk` itself reports a broken
+ * `fmtk.json` when a command actually needs it.
+ */
+async function readPackageBlock(descriptorUri:vscode.Uri):Promise<ModInfo["package"]|undefined> {
+	try {
+		const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(descriptorUri, "..", fkluaPackageFile));
+		return parsePackageBlock(Buffer.from(bytes).toString("utf8"));
+	} catch (error) {
+		return undefined;
+	}
+}
+
+/**
+ * Read whichever descriptor this project is described by.
+ *
+ * The FkLua side has no `info.json` to read: `fklua mod` generates one into the
+ * emitted package, and the manifest is the thing that exists before a build.
+ * `synthesizeInfo` is the CLI's own, so the view names the same mod the CLI
+ * would package.
+ */
+async function readDescriptor(kind:ProjectKind, uri:vscode.Uri):Promise<ModDescriptor|undefined> {
+	const doc = await vscode.workspace.openTextDocument(uri);
+	const text = doc.getText();
+	if (!text) { return undefined; }
+
+	if (kind === "lua") {
+		return { info: JSON.parse(text) as ModInfo };
+	}
+
+	const fklua = parseFkluaToml(text);
+	const info = synthesizeInfo(fklua);
+	// The view sorts and groups by version through `semver.compare`, which an
+	// empty string is no use to; the CLI has no such need and leaves it empty.
+	info.version = info.version || "0.0.0";
+	const packageBlock = await readPackageBlock(uri);
+	if (packageBlock) { info.package = packageBlock; }
+	return { info: info, data: fklua.mod.data };
+}
+
 class ModPackage extends vscode.TreeItem {
+	public readonly kind: ProjectKind;
 	public readonly resourceUri: vscode.Uri;
 	private modinfo: ModInfo;
+	private modData?: string;
 	private readonly keychain: Keychain;
 	private readonly context:vscode.ExtensionContext;
 	private readonly _onDidChange: (mp:ModPackage)=>void;
 	private readonly gitapi?:GitAPI;
-	constructor(resourceUri: vscode.Uri, modinfo: ModInfo, keychain: Keychain, context:vscode.ExtensionContext,
-		_onDidChange: (mp:ModPackage)=>void, gitapi?:GitAPI) {
+	constructor(kind: ProjectKind, resourceUri: vscode.Uri, descriptor: ModDescriptor, keychain: Keychain,
+		context:vscode.ExtensionContext, _onDidChange: (mp:ModPackage)=>void, gitapi?:GitAPI) {
 		super(resourceUri);
+		this.kind = kind;
 		this.resourceUri = resourceUri;
-		this.modinfo = modinfo;
+		this.modinfo = descriptor.info;
+		this.modData = descriptor.data;
 		this.keychain = keychain;
 		this.context = context;
 		this._onDidChange = _onDidChange;
@@ -299,6 +296,18 @@ class ModPackage extends vscode.TreeItem {
 		};
 
 		this.UpdateTreeItemFields();
+	}
+
+	/**
+	 * Where this project's changelog is, if it has one.
+	 *
+	 * An FkLua project keeps it inside the `[mod] data` include tree, because
+	 * that tree is the only place `fklua mod` copies verbatim files from and a
+	 * `changelog.txt` anywhere else would never ship. Same rule as
+	 * `resolveProject`, and the only place the view spells it.
+	 */
+	public get changelogUri(): vscode.Uri {
+		return vscode.Uri.joinPath(this.resourceUri, "..", this.modData ?? ".", "changelog.txt");
 	}
 
 	public get name(): string {
@@ -367,10 +376,16 @@ class ModPackage extends vscode.TreeItem {
 		return undefined;
 	}
 
-	public async ReloadInfo() {
-		const infodoc = await vscode.workspace.openTextDocument(this.resourceUri);
-		const jsonstr = infodoc.getText();
-		this.modinfo = JSON.parse(jsonstr);
+	/**
+	 * @param descriptor A descriptor already read for this uri, to save reading
+	 * it a second time. Omit it to re-read from disk.
+	 */
+	public async ReloadInfo(descriptor?:ModDescriptor) {
+		const current = descriptor ?? await readDescriptor(this.kind, this.resourceUri);
+		if (current) {
+			this.modinfo = current.info;
+			this.modData = current.data;
+		}
 
 		const gitLabel = await this.gitLabel();
 		this.UpdateTreeItemFields(gitLabel);
@@ -387,41 +402,8 @@ class ModPackage extends vscode.TreeItem {
 		return this.context.asAbsolutePath("./dist/fmtk-cli.js");
 	}
 
-	public RunTask(script:string, scriptArgs?:string[]) {
-		return new vscode.CustomExecution(async ()=>{
-			return new ModTaskPseudoterminal(async term=>{
-				await forkScript(term,
-					this.getFMTKCLIPath(),
-					["run", script, ...(scriptArgs??[])],
-					vscode.Uri.joinPath(this.resourceUri, "..").fsPath);
-				await this.ReloadInfo();
-				term.close();
-			});
-		});
-	}
-
-	public DateStampTask() {
-		return new vscode.CustomExecution(async ()=>{
-			return new ModTaskPseudoterminal(async term=>{
-				await forkScript(term,
-					this.getFMTKCLIPath(),
-					["datestamp"],
-					vscode.Uri.joinPath(this.resourceUri, "..").fsPath);
-				await this.ReloadInfo();
-				term.close();
-			});
-		});
-	}
-
-	public PackageTask() {
-		const args = [
-			"package",
-		];
-		const config = vscode.workspace.getConfiguration(undefined, this.resourceUri);
-		if (config.get<string>("factorio.package.zipLocation", "inside") === "outside") {
-			args.push("--outdir");
-			args.push("..");
-		}
+	/** The `fmtk <args>` task shape: fork the CLI in the mod directory, then reload. */
+	private ForkTask(args:string[]) {
 		return new vscode.CustomExecution(async ()=>{
 			return new ModTaskPseudoterminal(async term=>{
 				await forkScript(term,
@@ -434,17 +416,58 @@ class ModPackage extends vscode.TreeItem {
 		});
 	}
 
+	/** Dispatch for the enumerated tasks, so `provideTasks` stays a list. */
+	public ExecutionFor(command:ModTaskCommand): vscode.CustomExecution {
+		switch (command) {
+			case "build":
+				return this.BuildTask();
+			case "bindings":
+				return this.BindingsTask();
+			case "datestamp":
+				return this.DateStampTask();
+			case "package":
+				return this.PackageTask();
+			case "version":
+				return this.IncrementTask();
+			case "upload":
+				return this.PostToPortalTask();
+			case "details":
+				return this.DetailsTask();
+			case "publish":
+				return this.PublishTask();
+		}
+	}
+
+	public RunTask(script:string, scriptArgs?:string[]) {
+		return this.ForkTask(["run", script, ...(scriptArgs??[])]);
+	}
+
+	public BuildTask() {
+		return this.ForkTask(["build"]);
+	}
+
+	public BindingsTask() {
+		return this.ForkTask(["bindings"]);
+	}
+
+	public DateStampTask() {
+		return this.ForkTask(["datestamp"]);
+	}
+
+	public PackageTask() {
+		const args = [
+			"package",
+		];
+		const config = vscode.workspace.getConfiguration(undefined, this.resourceUri);
+		if (config.get<string>("factorio.package.zipLocation", "inside") === "outside") {
+			args.push("--outdir");
+			args.push("..");
+		}
+		return this.ForkTask(args);
+	}
+
 	public IncrementTask() {
-		return new vscode.CustomExecution(async ()=>{
-			return new ModTaskPseudoterminal(async term=>{
-				await forkScript(term,
-					this.getFMTKCLIPath(),
-					["version"],
-					vscode.Uri.joinPath(this.resourceUri, "..").fsPath);
-				await this.ReloadInfo();
-				term.close();
-			});
-		});
+		return this.ForkTask(["version"]);
 	}
 
 	public PostToPortalTask(): vscode.CustomExecution {
@@ -529,6 +552,8 @@ class ModsTreeDataProvider implements vscode.TreeDataProvider<vscode.TreeItem>, 
 	readonly onDidChangeTreeData: vscode.Event<vscode.TreeItem | undefined> = this._onDidChangeTreeData.event;
 
 	private readonly modPackages: Map<string, ModPackage>;
+	/** Directories holding an `fklua.toml`, as `Uri.toString()`. See `isEmittedByFklua`. */
+	private readonly fkluaDirs = new Set<string>();
 	private readonly subscriptions:{dispose():void}[] = [this._onDidChangeTreeData];
 
 	constructor(context:vscode.ExtensionContext, keychain:Keychain, gitapi?:GitAPI) {
@@ -536,11 +561,18 @@ class ModsTreeDataProvider implements vscode.TreeDataProvider<vscode.TreeItem>, 
 		this.keychain = keychain;
 		this.gitapi = gitapi;
 		this.modPackages = new Map<string, ModPackage>();
-		vscode.workspace.findFiles('**/info.json').then(infos=>{ infos.forEach((uri)=>void this.updateInfoJson(uri)); });
-		const infoWatcher = vscode.workspace.createFileSystemWatcher('**/info.json');
-		this.subscriptions.push(infoWatcher.onDidChange((uri)=>this.updateInfoJson(uri)));
-		this.subscriptions.push(infoWatcher.onDidCreate((uri)=>this.updateInfoJson(uri)));
-		this.subscriptions.push(infoWatcher.onDidDelete((uri)=>this.removeInfoJson(uri)));
+		void this.scanWorkspace();
+
+		const tomlWatcher = vscode.workspace.createFileSystemWatcher(`**/${fkluaDescriptor}`);
+		this.subscriptions.push(tomlWatcher.onDidChange((uri)=>this.watchedDescriptor(uri)));
+		this.subscriptions.push(tomlWatcher.onDidCreate((uri)=>this.watchedDescriptor(uri)));
+		this.subscriptions.push(tomlWatcher.onDidDelete((uri)=>this.removeDescriptor(uri)));
+		this.subscriptions.push(tomlWatcher);
+
+		const infoWatcher = vscode.workspace.createFileSystemWatcher(`**/${luaDescriptor}`);
+		this.subscriptions.push(infoWatcher.onDidChange((uri)=>this.watchedDescriptor(uri)));
+		this.subscriptions.push(infoWatcher.onDidCreate((uri)=>this.watchedDescriptor(uri)));
+		this.subscriptions.push(infoWatcher.onDidDelete((uri)=>this.removeDescriptor(uri)));
 		this.subscriptions.push(infoWatcher);
 
 		if (gitapi) {
@@ -564,8 +596,20 @@ class ModsTreeDataProvider implements vscode.TreeDataProvider<vscode.TreeItem>, 
 
 		this.subscriptions.push(
 			vscode.commands.registerCommand("factorio.openchangelog",
-				async (mp:ModPackage)=>vscode.window.showTextDocument(vscode.Uri.joinPath(mp.resourceUri, "../changelog.txt"))
+				async (mp:ModPackage)=>vscode.window.showTextDocument(mp.changelogUri)
 			));
+
+		this.subscriptions.push(
+			vscode.commands.registerCommand("factorio.build", async (mp:ModPackage)=>{
+				const buildtask = (await vscode.tasks.fetchTasks({type: "factorio"})).find(t=>t.definition.command === "build" && t.definition.modname === mp.label)!;
+				await vscode.tasks.executeTask(buildtask);
+			}));
+
+		this.subscriptions.push(
+			vscode.commands.registerCommand("factorio.bindings", async (mp:ModPackage)=>{
+				const bindingstask = (await vscode.tasks.fetchTasks({type: "factorio"})).find(t=>t.definition.command === "bindings" && t.definition.modname === mp.label)!;
+				await vscode.tasks.executeTask(bindingstask);
+			}));
 
 		this.subscriptions.push(
 			vscode.commands.registerCommand("factorio.datestamp", async (mp:ModPackage)=>{
@@ -609,33 +653,119 @@ class ModsTreeDataProvider implements vscode.TreeDataProvider<vscode.TreeItem>, 
 		this.subscriptions.forEach(d=>d.dispose());
 	}
 
-	private async updateInfoJson(uri: vscode.Uri) {
-		if (uri.scheme === "file") {
-			const infodoc = await vscode.workspace.openTextDocument(uri);
-			const jsonstr = infodoc.getText();
-			if (jsonstr) {
-				const modscript: ModInfo = JSON.parse(jsonstr);
-				if (modscript && modscript.name) {
-					if (this.modPackages.has(uri.toString())) {
-						await this.modPackages.get(uri.toString())?.ReloadInfo();
-					} else {
-						const pack = new ModPackage(uri, modscript, this.keychain, this.context, (mp)=>{ this._onDidChangeTreeData.fire(mp); }, this.gitapi);
-						this.modPackages.set(uri.toString(), pack);
-						await pack.ReloadInfo();
+	/**
+	 * A watcher event, with nowhere for a rejection to go: an unparseable
+	 * descriptor is an ordinary state to be in halfway through an edit and must
+	 * not surface as an unhandled rejection.
+	 */
+	private watchedDescriptor(uri: vscode.Uri) {
+		return this.updateDescriptor(uri).catch(
+			(error)=>console.log(`Failed to read ${uri.fsPath}: ${error}`));
+	}
+
+	/**
+	 * Manifests before descriptors, so the suppression below has something to
+	 * suppress against on the first pass rather than registering the phantoms
+	 * and evicting them a moment later. The two searches run together; only the
+	 * processing order matters.
+	 */
+	private async scanWorkspace() {
+		const [manifests, descriptors] = await Promise.all([
+			vscode.workspace.findFiles(`**/${fkluaDescriptor}`),
+			vscode.workspace.findFiles(`**/${luaDescriptor}`),
+		]);
+		for (const uri of [...manifests, ...descriptors]) {
+			// One unparseable descriptor must not end the scan and leave the
+			// rest of the workspace undiscovered.
+			await this.watchedDescriptor(uri);
+		}
+	}
+
+	private static kindOf(uri: vscode.Uri):ProjectKind {
+		return path.posix.basename(uri.path) === fkluaDescriptor ? "fklua" : "lua";
+	}
+
+	/**
+	 * Whether this `info.json` is one `fklua mod` wrote.
+	 *
+	 * The emitted package sits inside the project as `<name>_<version>/` and
+	 * carries a generated `info.json`; a build left under any other directory of
+	 * an FkLua project is the same story. Neither is a second mod, so an
+	 * `info.json` with an `fklua.toml` above it -- its own directory included,
+	 * where `resolveProject` also lets the manifest win -- is not registered.
+	 */
+	private isEmittedByFklua(uri: vscode.Uri) {
+		const target = uri.toString();
+		for (const dir of this.fkluaDirs) {
+			if (target.startsWith(`${dir}/`)) { return true; }
+		}
+		return false;
+	}
+
+	private async updateDescriptor(uri: vscode.Uri) {
+		const key = uri.toString();
+		if (uri.scheme !== "file") {
+			this.modPackages.delete(key);
+			this._onDidChangeTreeData.fire(undefined);
+			return;
+		}
+
+		const kind = ModsTreeDataProvider.kindOf(uri);
+		if (kind === "lua" && this.isEmittedByFklua(uri)) {
+			this.modPackages.delete(key);
+			this._onDidChangeTreeData.fire(undefined);
+			return;
+		}
+
+		// Read first, claim after. A manifest is edited a keystroke at a time,
+		// and half of one parses to nothing: claiming its directory on the way
+		// past would mask every `info.json` under it on the strength of a file
+		// that may never become a project.
+		const descriptor = await readDescriptor(kind, uri);
+		const existing = this.modPackages.get(key);
+
+		if (kind === "fklua" && (descriptor?.info.name || existing)) {
+			const dir = vscode.Uri.joinPath(uri, "..").toString();
+			if (!this.fkluaDirs.has(dir)) {
+				this.fkluaDirs.add(dir);
+				// A manifest can appear after a build has already been indexed.
+				for (const [other, pack] of [...this.modPackages]) {
+					if (pack.kind === "lua" && other.startsWith(`${dir}/`)) {
+						this.modPackages.delete(other);
 					}
-				} else {
-					this.modPackages.delete(uri.toString());
 				}
-			} else {
-				this.modPackages.delete(uri.toString());
 			}
-		} else {
-			this.modPackages.delete(uri.toString());
+		}
+
+		if (descriptor?.info.name) {
+			if (existing) {
+				await existing.ReloadInfo(descriptor);
+			} else {
+				const pack = new ModPackage(kind, uri, descriptor, this.keychain, this.context, (mp)=>{ this._onDidChangeTreeData.fire(mp); }, this.gitapi);
+				this.modPackages.set(key, pack);
+				await pack.ReloadInfo(descriptor);
+			}
+		} else if (!(kind === "fklua" && existing)) {
+			// A manifest that stops reading mid-edit keeps the package it already
+			// had; only one that never had one is dropped.
+			this.modPackages.delete(key);
 		}
 		this._onDidChangeTreeData.fire(undefined);
 	}
-	private removeInfoJson(uri: vscode.Uri) {
+
+	private async removeDescriptor(uri: vscode.Uri) {
 		this.modPackages.delete(uri.toString());
+		if (ModsTreeDataProvider.kindOf(uri) === "fklua") {
+			const dir = vscode.Uri.joinPath(uri, "..");
+			if (this.fkluaDirs.delete(dir.toString())) {
+				// Whatever that manifest was masking is a mod in its own right
+				// again -- unless a manifest deeper down still masks it.
+				const infos = await vscode.workspace.findFiles(new vscode.RelativePattern(dir, `**/${luaDescriptor}`));
+				for (const info of infos) {
+					await this.watchedDescriptor(info);
+				}
+			}
+		}
 		this._onDidChangeTreeData.fire(undefined);
 	}
 	getTreeItem(element: vscode.TreeItem): vscode.TreeItem | Thenable<vscode.TreeItem> {
@@ -650,8 +780,9 @@ class ModsTreeDataProvider implements vscode.TreeDataProvider<vscode.TreeItem>, 
 					if (latest.has(modscript)) {
 						items.push(modscript);
 						const context = ["latest"];
+						if (modscript.kind === "fklua") { context.push("fklua"); }
 						try {
-							await vscode.workspace.fs.stat(vscode.Uri.joinPath(modscript.resourceUri, "../changelog.txt"));
+							await vscode.workspace.fs.stat(modscript.changelogUri);
 							context.push("haschangelog");
 						} catch (error) {}
 
@@ -701,6 +832,7 @@ export async function forkScript(term:ModTaskTerminal, module:string, args:strin
 	await vscode.workspace.fs.writeFile(fmtk_config_file, Buffer.from(JSON.stringify(dotize.convert({
 		docs: await config.get("docs"),
 		package: await config.get("package"),
+		fklua: await config.get("fklua"),
 	}))));
 
 	const scriptenv = Object.assign({}, process.env, env, {

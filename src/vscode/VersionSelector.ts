@@ -35,6 +35,26 @@ const emmylua_ids = [
 	"xuhuanzy.emmylua-luals",
 ];
 
+/**
+ * The marketplace ids whose installed copy writes the `sumneko-3rd` links this
+ * manages: this fork's, and the upstream it was forked from. A workspace can
+ * carry a link left by either, and a link under either is ours to replace
+ * rather than someone else's library to leave alone.
+ */
+export const factorioExtensionIds = [
+	"justarandomgeek.factoriomod-debug",
+	"techrocket9.fklua-mod-toolkit",
+];
+
+/** Whether a path came from one of those extensions. */
+export function isFactorioExtensionPath(candidate:string) {
+	return factorioExtensionIds.some(id=>candidate.includes(id));
+}
+
+const extensionIdAlternation = `(?:${factorioExtensionIds.map(id=>id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
+const staleThirdPartyLink = new RegExp(`${extensionIdAlternation}[\\\\/]sumneko-3rd$`);
+const staleLibraryLink = new RegExp(`${extensionIdAlternation}[\\\\/]sumneko-3rd[\\\\/]factorio[\\\\/]library$`);
+
 export class FactorioVersionSelector {
 	private readonly bar:vscode.StatusBarItem;
 
@@ -236,7 +256,7 @@ export class FactorioVersionSelector {
 
 			const otherThird = userThirdParty.filter(s=>s!==workspace3rd);
 			for (const other of otherThird) {
-				if (other.match(/justarandomgeek\.factoriomod\-debug[\\\/]sumneko\-3rd$/)) {
+				if (other.match(staleThirdPartyLink)) {
 					this.output.warn(`Lua.workspace.userThirdParty: stale workspace link? (${other})`);
 				} else {
 					this.output.info(`Lua.workspace.userThirdParty: other library (${other})`);
@@ -285,7 +305,7 @@ export class FactorioVersionSelector {
 
 			const otherLibs = library.filter(s=>!(knownLibs.includes(s)));
 			for (const other of otherLibs) {
-				if (other.match(/justarandomgeek\.factoriomod\-debug[\\\/]sumneko\-3rd[\\\/]factorio[\\\/]library$/)) {
+				if (other.match(staleLibraryLink)) {
 					this.output.warn(`Lua.workspace.library: stale workspace link? (${other})`);
 				} else if (other.endsWith("data")) {
 					this.output.warn(`Lua.workspace.library: stale data link? (${other})`);
@@ -734,9 +754,7 @@ export class FactorioVersionSelector {
 
 
 			// remove any mismatched entries and re-register the current one...
-			userThirdParty = userThirdParty.filter(s=>{
-				return !s.includes("justarandomgeek.factoriomod-debug");
-			});
+			userThirdParty = userThirdParty.filter(s=>!isFactorioExtensionPath(s));
 			// do the double-update on this to force luals to reload if we didn't actually change library links
 			await luaconfig.update("workspace.userThirdParty", userThirdParty);
 			userThirdParty.push(sumneko3rd.fsPath);

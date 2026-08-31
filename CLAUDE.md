@@ -1,0 +1,88 @@
+# CLAUDE.md — working context for the FkLua Mod Toolkit
+
+This repo is a fork of [justarandomgeek/vscode-factoriomod-debug](https://github.com/justarandomgeek/vscode-factoriomod-debug) ("Factorio Modding Tool Kit", npm `factoriomod-debug`, marketplace `justarandomgeek.factoriomod-debug`), MIT, forked at upstream 2.1.9. The fork exists to make **FkLua projects a first-class citizen and the default mode**: a directory with a `fklua.toml` is an FkLua project and is driven through the `fklua` CLI, while a directory with only an `info.json` keeps working exactly as it did upstream. It ships as `fmtk` (npm/CLI) and as the `techrocket9.fklua-mod-toolkit` VS Code extension. **The fork is not expected to be upstreamed**, so divergence is fine, but the credit obligations are not optional: `LICENSE.txt` keeps the upstream copyright lines alongside the fork's, `readme.md` names and links the upstream project and its npm/marketplace listings, and the ko-fi button stays and is labelled as funding justarandomgeek rather than this fork.
+
+---
+
+## Critical rules
+
+- **Plan/orchestrate yourself, but use Opus 5 agents for deep dives and implementation.** Hold the plan, the gates and the acceptance judgement in the top-level context; hand the reading, the searching and the code writing to subagents on Opus 5, with a brief that names the files they own and the files they must not touch. Two agents writing into one area is the failure this convention prevents.
+- **`FkLua` (the sibling checkout) is READ-ONLY from this project.** Other agents work in that repo, and a write from here lands under their feet. Read it freely as the reference for the contract; if something on the FkLua side genuinely needs to change (a missing machine surface, a manifest key the toolkit needs), write the change up as a proposal and clear it with the operator before anything over there is touched.
+- **Documentation drift is a gate failure, not a follow-up.** `CLAUDE.md`, `readme.md` and `doc/` are updated in the same commit as the change they describe. A command whose behaviour changed and whose page did not is an unfinished change.
+- **Rebase, never merge.** Trunk is `current` — upstream's convention, kept so upstream history stays comparable. History is linear and `git merge --ff-only` is the guard: if it refuses, the branch was not rebased first.
+- **Human-facing documents follow the house style in [`agents/docs-style.md`](agents/docs-style.md).** `readme.md`, everything under `doc/`, and anything else a GitHub reader sees: no local paths, no change-history narrative, no agent or process attribution, no em-dashes or en-dashes anywhere. Run its grep check before committing. This file and `agents/` are working notes and are exempt.
+- **A skipped gate reads exactly like a pass.** Never let a test silently skip because its fixture is missing. `test/docs.spec.ts` needs the `test/factorio` symlinks and every CLI spec needs `dist/` built; a run that quietly reports fewer tests than the baseline below is a red run, not a green one. If a gate cannot fail, it is not a gate.
+- **Two places spelling one fact drift.** This repo deliberately mirrors FkLua's `fklua.toml` subset in `src/Project/FkluaToml.ts`, which is why that parser is **lenient**: it reads the keys the toolkit needs and ignores everything else, so a new section or key on the FkLua side never breaks the toolkit. (FkLua's own parser is the strict one; it hard-errors on anything unknown.) When FkLua's manifest surface moves, the two places to check are that file and `doc/fklua.md`.
+- **Parse only FkLua's machine surfaces.** Those are exactly: `fklua api list --current` (one bare line), `fklua api check --json` (stdout verdict document), `fklua api diff --json PATH` (file), `fklua bench --json PATH` (file), and the byte-stable first `wrote <path> (...)` line of `fklua mod`. Everything else FkLua prints is prose for a person; a human-facing table is not a data interface, and scraping one is a bug waiting for the next release.
+- **Upstream compatibility is a gate.** Plain-Lua mod projects (`info.json`, no `fklua.toml`) must keep working through every command and every VS Code surface. The fork adds a mode; it does not remove one. A change that makes the FkLua path better by making the `info.json` path worse is rejected.
+
+---
+
+## Baseline and gates
+
+Established 2026-08-30 on this machine. A run that differs from this is a regression until proven otherwise.
+
+| Gate | Command | Baseline |
+|---|---|---|
+| Build | `npm install && npm run esbuild` | Clean. Runs `npx patch-package` first. `dist/` must be built before any test run: every CLI spec forks `dist/fmtk-cli.js`. |
+| Types | `npm run typecheck` | **Exactly 2 pre-existing upstream errors**, both TS6133 unused: `src/ApiDocs/ProtoDocsGenerator.ts:13` (`settingsdump`) and `src/vscode/VersionSelector.ts:44` (`fsprovider`). Do not add a third; do not "fix" these in an unrelated commit. |
+| Lint | `npm run lint` | **Exactly 4 pre-existing upstream errors**: `src/cli/publish.ts:65` and `:82` (`prefer-promise-reject-errors`), and `test/util.ts:33` (`prefer-promise-reject-errors` plus `no-unnecessary-type-assertion`). The `publish.ts` line numbers move whenever that file does; re-check them rather than trusting them. Do not add a fifth. ESLint enforces tabs, `import type`, `()=>` with no spaces, multiline interfaces with no member delimiters. |
+| Tests | `npm test` | 122 tests: **119 pass, 1 fail, 2 skipped**. The failure is `CLI Mod Settings > list`, a pre-existing environmental output truncation, not ours. That truncation is a property of the fork-and-read test harness, so a new test must not assert on stdout a child of the CLI wrote; have it leave a mark on disk instead. |
+
+`test/factorio/doc-html` and `test/factorio/data` are gitignored symlinks into the local Factorio install, needed by `test/docs.spec.ts`. On a fresh checkout, recreate them (macOS Steam paths shown; adjust for the platform):
+
+```sh
+ln -s "$HOME/Library/Application Support/Steam/steamapps/common/Factorio/factorio.app/Contents/data" test/factorio/data
+ln -s "$HOME/Library/Application Support/Steam/steamapps/common/Factorio/factorio.app/Contents/doc-html" test/factorio/doc-html
+```
+
+Node >= 22.7.0; the VS Code engine is `^1.120.0` and `test/meta.spec.ts` asserts it matches `@types/vscode`.
+
+---
+
+## Where things live
+
+| Path | Purpose |
+|---|---|
+| `src/cli/` | Every `fmtk` subcommand (commander; one file per command, registered by a side-effect import in `main.ts`). `tasks.ts` is the whole packaging/publishing engine, stateless and cwd-driven. |
+| `src/Project/` | **Fork addition.** Project discovery and the kind abstraction: `resolveProject()`, the lenient `fklua.toml` reader, `fmtk.json` loading, and the `fklua` invocation helpers. |
+| `src/vscode/` | VS Code only. `extension.ts` (activation, debug provider), `ModPackageProvider.ts` (SCM tree view, task provider, `ModInfo`, `forkScript`), `VersionSelector.ts` (version picker, docs regeneration, LuaLS/EmmyLua wiring), `FSProvider.ts`, `Keychain.ts`. |
+| `src/ApiDocs/` | Factorio JSON docs to EmmyLua/LuaLS type-definition generator. |
+| `src/Language/` | LSP server and client for `factorio-changelog` and `factorio-locale`. `ChangeLog.parse` / `ChangeLog.setDate` are reused by the datestamp pipeline. |
+| `src/ModSettings/`, `src/ScriptDat/` | Binary format parsers, custom editors and webviews. |
+| `src/Util/` | `BufferStream`, `BufferSplitter`, `PropertyTree`, `MapVersion`, `WebviewNonce`. |
+| `src/ModManager.ts` | `mod-list.json` read/write, portal install and portal API types. |
+| `schema/` | JSON schemas contributed for `info.json` and friends. `modinfo.json` mirrors the `ModInfo` type. |
+| `luals-addon/`, `language/`, `images/` | Shipped assets: the Lua library addon bundle, TextMate grammars, icons. |
+| `doc/` | Human-facing pages linked from `readme.md`. `doc/fklua.md` is the FkLua-mode page. |
+| `test/` | `c8 node --test ./test/*.spec.ts`, native TS stripping. All CLI specs fork the built bundle. |
+| `agents/` | Working notes; see the index below. |
+| `build.ts` | esbuild config. Two node bundles (`fmtk-cli` from `src/cli/main.ts`, `fmtk-vscode` from `src/vscode/extension.ts`) plus two browser webview bundles. |
+
+New CLI commands added by the fork: `build` (guest build then `fklua mod`) and `bindings` (`fklua gen-bindings`). The existing `datestamp`, `version`, `package`, `details`, `upload` and `publish` become kind-aware rather than gaining siblings.
+
+**The fork boundary.** The extension never packages in process: `forkScript()` in `ModPackageProvider.ts` forks `dist/fmtk-cli.js` with a cwd, an argv and a generated per-fork config file. Three config sections cross that boundary: `docs`, `package` and `fklua`, all three named in the `dotize.convert` call in `forkScript`. **A new config section the CLI must see has to be added to that call as well as read by `getConfig`** — `fklua.path` and `fklua.apiDir` were that case, and are wired through both. Everything else is one-way: the CLI knows nothing about VS Code.
+
+A trap worth naming once: `ModInfo` is declared in `src/vscode/ModPackageProvider.ts` but imported by CLI modules and by `build.ts`. It is not a VS Code type. Anything the project abstraction needs belongs in `src/Project/`, not in that file.
+
+---
+
+## The FkLua contract
+
+[`agents/fklua-contract.md`](agents/fklua-contract.md) is **required reading before touching anything that invokes `fklua`, parses its output, or reads `fklua.toml`.** Three facts from it are load-bearing enough to repeat here: (1) `fklua` reads `fklua.toml` from its **process working directory** and never searches upwards, and an absent manifest is not an error but a silent fallback to defaults, so every invocation must set cwd to the project root; (2) `fklua.toml`'s parser **hard-errors on any unknown key or section**, so the toolkit can never store its own settings there, which is why the `package` block lives in an `fmtk.json` sidecar; (3) `fklua mod` **`RemoveAll`s its output directory** before writing it, so nothing of ours may be parked inside `<name>_<version>/` and the packaging flow must treat that directory as disposable.
+
+---
+
+## Maintaining this file
+
+Keep it current in the same commit as the change. When a convention changes or a baseline number moves, it moves here too.
+
+When this file grows unmanageably large, split a coherent topic into `agents/<topic>.md` and leave an index entry below pointing at it. Create `agents/` files on demand only: an empty stub reads as authoritative when it is not.
+
+### Index of `agents/`
+
+| File | Covers |
+|---|---|
+| [`agents/docs-style.md`](agents/docs-style.md) | **Read before creating or editing any human-facing document** (`readme.md`, `doc/`, reports). The public-audience house style, what must not appear, the licence and credit wording, and the grep check to run before committing |
+| [`agents/fklua-contract.md`](agents/fklua-contract.md) | **Read before touching anything that invokes `fklua` or parses its files/output.** The CLI surface, the `fklua.toml` schema, the `fklua mod` output contract, project layout and guest build commands, versioning, and the integrator surprises |
+| [`agents/integration.md`](agents/integration.md) | **Read before touching the packaging pipeline, the task provider, or project discovery.** The upstream architecture map, the seams the fork uses, and the decisions the fork has taken |

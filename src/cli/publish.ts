@@ -4,16 +4,24 @@ import * as crypto from "crypto";
 import path from 'path';
 import { exec } from "child_process";
 import { program } from 'commander';
-import type { ModInfo } from "../vscode/ModPackageProvider";
+import { resolveProject } from "../Project/Project";
+import { doFkluaMod } from "../Project/FkluaRunner";
 import { getConfig } from "./util";
 
-import { runPackageScript, doPackageDatestamp, addModRelease, doPackageVersion, doPackageZip, runPackageGitCommand, doPackageDetails  } from "./tasks";
+import { runPackageScript, doPackageDatestamp, addModRelease, doPackageVersion, doPackageZip, runPackageGitCommand, runPackageGitAdd, doPackageDetails, changelogLabel, runPrePackageScripts, warnFkluaPackageLimits, nextPackageVersion, reportUnincrementableVersion } from "./tasks";
 
 program.command("publish")
 	.description("Package and publish a mod to the mod portal")
 	.action(async ()=>{
-		const json = await fsp.readFile("info.json", "utf8");
-		const info = JSON.parse(json) as ModInfo;
+		const project = await resolveProject();
+		const info = project.info;
+
+		// The version bump is the last step of a publish, and by then the tag is
+		// cut and the release is on the portal. A version this cannot increment
+		// has to stop the run here, while stopping still costs nothing.
+		if (!nextPackageVersion(project)) {
+			reportUnincrementableVersion(project);
+		}
 
 		console.log(`Publishing: ${process.cwd()} ${info.version}`);
 
@@ -96,11 +104,16 @@ program.command("publish")
 			}
 		}
 
-		const haschangelog = await doPackageDatestamp(info);
+		const haschangelog = await doPackageDatestamp(project);
+		// The two files a publish rewrites, as git sees them from the project
+		// root: the changelog (wherever this kind of project keeps it) and the
+		// descriptor that carries the version.
+		const changelogfile = changelogLabel(project);
+		const descriptorfile = path.basename(project.descriptorPath);
 
 		let tagname:string|undefined;
 		if (repoStatus) {
-			if (haschangelog) { await runPackageGitCommand(`add changelog.txt`); }
+			if (haschangelog) { await runPackageGitAdd([changelogfile]); }
 			await runPackageGitCommand(
 				`commit --author "${ config.autoCommitAuthor }" --allow-empty -F -`,
 				config.preparingCommitMessage.replace(/\$VERSION/g, info.version).replace(/\$MODNAME/g, info.name));
@@ -113,15 +126,33 @@ program.command("publish")
 		}
 
 		// build zip with <factorio.package>
-		const zipbuffer = await new Promise<Buffer>((resolve, reject)=>{
-			void doPackageZip(info).then((zip)=>{
-				const chunks:Buffer[] = [];
-				zip.on('data', (chunk)=>chunks.push(Buffer.from(chunk)));
-				zip.on('error', (err)=>reject(err));
-				zip.on('end', ()=>resolve(Buffer.concat(chunks)));
-				void zip.finalize();
+		let zipbuffer:Buffer;
+		if (project.kind === "fklua") {
+			// `fklua mod --zip` only writes files, so the zip is built into a
+			// scratch directory and read back. Both build artifacts, the guest
+			// wasm and the zip, are redirected there: the publish commit is
+			// already made and anything landing in the project tree would show
+			// up as an uncommitted change.
+			const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), "fmtk-publish-"));
+			try {
+				await warnFkluaPackageLimits(project);
+				await runPrePackageScripts(info);
+				zipbuffer = await fsp.readFile(
+					await doFkluaMod(project, {zip: true, outdir: scratch, wasmDir: scratch}));
+			} finally {
+				await fsp.rm(scratch, {recursive: true, force: true});
+			}
+		} else {
+			zipbuffer = await new Promise<Buffer>((resolve, reject)=>{
+				void doPackageZip(info).then((zip)=>{
+					const chunks:Buffer[] = [];
+					zip.on('data', (chunk)=>chunks.push(Buffer.from(chunk)));
+					zip.on('error', (err)=>reject(err));
+					zip.on('end', ()=>resolve(Buffer.concat(chunks)));
+					void zip.finalize();
+				});
 			});
-		});
+		}
 
 		if (info.package?.scripts?.publish) {
 			const code = await runPackageScript("publish", info);
@@ -149,10 +180,9 @@ program.command("publish")
 			}
 		}
 
-		const newinfo = await doPackageVersion(info, json);
+		const newinfo = await doPackageVersion(project);
 		if (repoStatus) {
-			await runPackageGitCommand(`add info.json`);
-			if (haschangelog) { await runPackageGitCommand(`add changelog.txt`); }
+			await runPackageGitAdd(haschangelog ? [descriptorfile, changelogfile] : [descriptorfile]);
 			await runPackageGitCommand(
 				`commit --author "${ config.autoCommitAuthor }" -F -`,
 				config.movedToCommitMessage.replace(/\$VERSION/g, newinfo.version).replace(/\$MODNAME/g, newinfo.name));

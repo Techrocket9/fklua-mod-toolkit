@@ -13,9 +13,12 @@ import * as ChangeLog from "../Language/ChangeLog";
 
 import type { VFile } from "vfile";
 import type { Root, Image, Link } from "mdast";
-import type { ModInfo } from "../vscode/ModPackageProvider";
+import type { ModInfo } from "../Project/ModInfo";
+import type { ModProject } from "../Project/Project";
+import { resolveProject } from "../Project/Project";
+import { setFkluaTomlVersion } from "../Project/FkluaToml";
 
-import { URI, Utils } from 'vscode-uri';
+import { URI } from 'vscode-uri';
 import { applyEdits, modify } from "jsonc-parser";
 import { ZipArchive } from "archiver";
 import semver from "semver";
@@ -24,13 +27,13 @@ import type * as ReaddirGlob from 'readdir-glob';
 
 import { TextDocument } from 'vscode-languageserver-textdocument';
 
+/**
+ * The mod identity of the project in the current directory, whichever kind it
+ * is. Kept for callers that only need the identity; anything that touches
+ * kind-dependent files wants `resolveProject` itself.
+ */
 export async function getPackageinfo() {
-	try {
-		return JSON.parse(await fsp.readFile("info.json", "utf8")) as ModInfo;
-	} catch (error) {
-		console.log(`Failed to read info.json: ${error}`);
-		process.exit(1);
-	}
+	return (await resolveProject()).info;
 }
 
 export async function runPackageScript(scriptname:string, info:ModInfo, env?:object, args?:string[]) {
@@ -62,6 +65,35 @@ export async function runPackageScript(scriptname:string, info:ModInfo, env?:obj
 	});
 }
 
+/**
+ * `git add -- <files>`, without a shell.
+ *
+ * The paths here come from the project descriptor (`[mod] data` can put the
+ * changelog anywhere), so they are data, not a command fragment: spawning
+ * without a shell and putting them after `--` keeps a path with a space, a
+ * quote or a leading dash from being reinterpreted.
+ */
+export async function runPackageGitAdd(files:string[]) {
+	if (files.length === 0) { return; }
+	return new Promise<void>((resolve, reject)=>{
+		const proc = spawn("git", ["add", "--", ...files], {
+			shell: false,
+			windowsHide: true,
+			stdio: "inherit",
+		});
+		proc.on('error', reject);
+		proc.on("close", (code, signal)=>{
+			if (code === 0) {
+				resolve();
+			} else if (code !== null) {
+				reject(new Error(`returned with code ${code}`));
+			} else {
+				reject(new Error(signal?.toString()));
+			}
+		});
+	});
+}
+
 export async function runPackageGitCommand(command:string, stdin?:string) {
 	return new Promise<void>((resolve, reject)=>{
 		const proc = spawn(`git ${command}`, {
@@ -90,22 +122,33 @@ export async function runPackageGitCommand(command:string, stdin?:string) {
 
 dateformatmasks.factorioDate = "dd. mm. yyyy";
 
-export async function doPackageDatestamp(info:ModInfo): Promise<boolean> {
-	const uri = Utils.joinPath(URI.file(process.cwd()), "changelog.txt");
+export function changelogLabel(project:ModProject) {
+	return path.relative(project.dir, project.changelogPath);
+}
+
+export async function doPackageDatestamp(project:ModProject): Promise<boolean> {
+	const info = project.info;
+	const label = changelogLabel(project);
+	const uri = URI.file(project.changelogPath);
 	let content:string|undefined;
 	try {
-		content = await fsp.readFile("changelog.txt", "utf8");
+		content = await fsp.readFile(project.changelogPath, "utf8");
 	} catch (error) {}
 	if (!content) {
-		console.log("No changelog.txt");
+		console.log(`No ${label}`);
 	} else {
+		if (project.kind === "fklua" && !project.changelogShips) {
+			// FkLua ships only what the `[mod] data` include tree contains: it
+			// has no changelog handling of its own.
+			console.log(`WARNING: ${label} is outside the [mod] data tree and will not be packaged`);
+		}
 		const newDate = dateformat(new Date(), info.package?.datestamp_format ?? "isoDate");
 		const doc = TextDocument.create(uri.toString(), "factorio-changelog", 1, content);
 		const tree = ChangeLog.parse(doc);
 		const edit = ChangeLog.setDate(tree, info.version, newDate);
 		if (edit) {
 			const newText = TextDocument.applyEdits(doc, [edit]);
-			await fsp.writeFile("changelog.txt", newText);
+			await fsp.writeFile(project.changelogPath, newText);
 			console.log(`Changelog section ${info.version} stamped ${newDate}`);
 		} else {
 			console.log(`No Changelog section for ${info.version}`);
@@ -167,22 +210,56 @@ function printTree(node: TreeNode, prefix: string = ''): void {
 	});
 }
 
-const forbiddenExtensions = [".exe", ".bat", ".ps1", ".sh", ".py"];
+/** Extensions the mod portal refuses. Checked on every packaging path. */
+export const forbiddenExtensions = [".exe", ".bat", ".ps1", ".sh", ".py"];
+
+/**
+ * The two hooks that are due before a package is built, in order.
+ *
+ * Every path that produces a package runs these, whichever kind of project it
+ * is and whichever tool assembles the archive: an author who hangs a build on
+ * `compile` gets it run by `fmtk build`, `fmtk package` and `fmtk publish`
+ * alike.
+ */
+export async function runPrePackageScripts(info:ModInfo) {
+	for (const script of ["compile", "prepackage"] as const) {
+		if (info.package?.scripts?.[script]) {
+			const code = await runPackageScript(script, info);
+			if (code !== 0) {
+				process.exit(code);
+			}
+		}
+	}
+}
+
+/**
+ * Say what an FkLua package will and will not honour, before building it.
+ *
+ * `fklua mod` owns the content of the package, so the two keys that select
+ * files for the zip cannot apply, and the forbidden-extension filter that
+ * `doPackageZip` enforces cannot be enforced either: the `[mod] data` tree is
+ * copied verbatim by FkLua and the toolkit has no say in it. Both are reported
+ * rather than silently done or silently not done.
+ */
+export async function warnFkluaPackageLimits(project:ModProject) {
+	const info = project.info;
+	if (info.package?.ignore?.length || info.package?.extra?.length) {
+		console.log(`WARNING: \`ignore\` and \`extra\` are not applied to an FkLua package; its content is what \`fklua mod\` emits plus the [mod] data tree`);
+	}
+
+	const data = project.fklua?.mod.data;
+	if (!data) { return; }
+	const files = await matchGlob(path.resolve(project.dir, data), {pattern: "**", nodir: true})
+		.catch(()=>[] as ReaddirGlob.Match[]);
+	for (const file of files) {
+		if (forbiddenExtensions.some(ext=>file.relative.endsWith(ext))) {
+			console.log(`WARNING: '${path.join(data, file.relative)}' has a forbidden extension and will be packaged anyway: fklua copies the [mod] data tree verbatim`);
+		}
+	}
+}
 
 export async function doPackageZip(info:ModInfo): Promise<ZipArchive> {
-	if (info.package?.scripts?.compile) {
-		const code = await runPackageScript("compile", info);
-		if (code !== 0) {
-			process.exit(code);
-		}
-	}
-
-	if (info.package?.scripts?.prepackage) {
-		const code = await runPackageScript("prepackage", info);
-		if (code !== 0) {
-			process.exit(code);
-		}
-	}
+	await runPrePackageScripts(info);
 
 	const archive = new ZipArchive({ zlib: { level: 9 }});
 	const all_files:{absolute:string; relative:string}[] = [];
@@ -508,19 +585,50 @@ export async function doPackageDetails(info:ModInfo, options?:{
 	await editModDetails(info.name, details);
 }
 
-export async function doPackageVersion(info:ModInfo, json:string) {
-	const newversion = semver.inc(info.version, 'patch', {"loose": true})!;
-	const edits = modify(json, ["version"], newversion, {});
-	await fsp.writeFile("info.json", applyEdits(json, edits));
+/**
+ * The version this project would move to, or `undefined` if it has none to
+ * move from.
+ *
+ * Split out so a command that is about to do irreversible work (publish tags
+ * and uploads before it bumps) can find out up front rather than at the end.
+ */
+export function nextPackageVersion(project:ModProject) {
+	return semver.inc(project.info.version, 'patch', {"loose": true}) ?? undefined;
+}
+
+/** Report an unusable version and stop. Nothing has been written at this point. */
+export function reportUnincrementableVersion(project:ModProject):never {
+	const descriptor = path.relative(project.dir, project.descriptorPath) || project.descriptorPath;
+	console.log(`Cannot increment version '${project.info.version}' from ${descriptor}: not a version this can add to`);
+	process.exit(1);
+}
+
+export async function doPackageVersion(project:ModProject) {
+	const info = project.info;
+	const newversion = nextPackageVersion(project);
+	if (!newversion) {
+		reportUnincrementableVersion(project);
+	}
+	if (project.kind === "fklua") {
+		// The version lives in exactly one line of fklua.toml, and the rest of
+		// that file is the author's comments and ordering: edit the line, not
+		// the file.
+		const toml = await fsp.readFile(project.descriptorPath, "utf8");
+		await fsp.writeFile(project.descriptorPath, setFkluaTomlVersion(toml, newversion), "utf8");
+	} else {
+		const text = await fsp.readFile(project.descriptorPath, "utf8");
+		const edits = modify(text, ["version"], newversion, {});
+		await fsp.writeFile(project.descriptorPath, applyEdits(text, edits));
+	}
 	info.version = newversion;
 
-	await fsp.readFile("changelog.txt", "utf8")
+	await fsp.readFile(project.changelogPath, "utf8")
 		.catch(()=>undefined)
 		.then(async (changelog)=>{
 			if (changelog) {
 				const useCR = changelog.indexOf("\r\n")!==-1;
 				const n = useCR ? "\r\n" : "\n";
-				await fsp.writeFile("changelog.txt",
+				await fsp.writeFile(project.changelogPath,
 					`---------------------------------------------------------------------------------------------------${n}` +
 					`Version: ${newversion}${n}` +
 					`Date: ????${n}` +

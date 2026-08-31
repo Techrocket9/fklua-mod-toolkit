@@ -1,6 +1,18 @@
 # Changelog
 
+The button below funds justarandomgeek, author of the Factorio Modding Tool Kit that this fork is built on. It does not fund this fork.
+
 [<img height='36' style='border:0px;height:36px;' src='https://az743702.vo.msecnd.net/cdn/kofi2.png?v=2' border='0' alt='Buy Me a Coffee at ko-fi.com'/>](https://ko-fi.com/X8X41IE4T)
+
+## FkLua Mod Toolkit fork
+
+This fork diverges from the Factorio Modding Tool Kit at upstream 2.1.9. Everything below this section is the upstream project's history.
+
+* FkLua projects are a first-class mode, detected by the `fklua.toml` at the project root and taking precedence over `info.json`
+* `fmtk build` and `fmtk bindings` drive the `fklua` command line tool for guest builds and binding generation
+* `datestamp`, `version`, `package` and `publish` are project-kind aware, acting on `fklua.toml` and the `[mod]` data tree for FkLua projects
+* `fmtk.json` sidecar carries the package settings that `info.json` holds for plain Lua mods
+* VS Code tasks and mod package view entries for the FkLua commands
 
 ## 2.1.9
 
