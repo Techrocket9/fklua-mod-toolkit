@@ -217,3 +217,41 @@ Two more commits, both message/validation surface only — no packaging bytes ch
 
 - `8483a01` — the engine-series stdout line's FALLBACK attribution is reworded: when neither `--factorio-version` nor the manifest sets the series, `fklua mod` now prints `info.json declares Factorio 2.0 (from fklua's default 2.0.77 pin's series)` (spelled out of `DefaultAPIVersion`). The VALUE is unchanged (still the default pin's series, never the project pin's — see effective.factorio_version above); only the attribution moved. The byte-stable `wrote` first line is untouched. FkLua CLAUDE.md's Open questions now carries "should the default derive from the RESOLVED pin's series instead" — a pending operator decision that WOULD ripple into this contract if taken.
 - `da0ae69` — `factorio_version` is now shape-validated at package time: `Package.Validate` refuses anything not matching `^\d{1,5}\.\d{1,5}$` (two dot-separated numbers, the engine SERIES), on both the manifest-key and `--factorio-version` paths, with a remedy naming the series to write (`"2.0.77"` → `"2.0"`). §2's row above ("verbatim") and §5 are superseded to this extent. `fklua meta` deliberately still reports `[mod]` values AS WRITTEN and validates none of them (it interprets only `gc`/`lang`); a manifest `fklua mod` would refuse can still produce a clean meta document — the toolkit's build path hits the refusal at the `fklua mod` step with fklua's own words.
+
+## Tier A debug map, spec agreed 2026-08-31
+
+**Spec agreed 2026-08-31, FkLua implementation in flight — reconcile against FkLua's as-built report before trusting details.** The toolkit-side consumer is written and tested against this text plus hand-written fixtures, not against a real `fklua` emission, because no released `fklua` writes a map yet. Where FkLua ships something different, FkLua wins and this section follows.
+
+**Artifact.** `fklua mod` emits `fk_module.map.json` beside `fk_module.lua` INSIDE the emitted package directory/zip; `fk_data_module.map.json` likewise when a data module is packaged. Recommended default is always emit with an opt-out flag, but the final call and the flag name are FkLua's. Emission must be deterministic (stable key order, stable bytes) so `--zip` reproducibility holds. **Control-only for v1 is an acceptable outcome** and the toolkit copes with either.
+
+**Format.**
+
+```json
+{
+  "fklua_map": 1,
+  "module": "fk_module.lua",
+  "functions": [
+    {"lua": [4211, 4390], "wasm": 142, "name": "main.onTick", "src": "main.go", "line": 87}
+  ]
+}
+```
+
+- `functions` sorted ascending by `lua[0]`; `lua` is a 1-based inclusive Lua line range of an emitted function body; ranges non-overlapping.
+- `wasm` is the wasm function index. `name` is best effort from the wasm name section, demangled for Rust, with a stable synthetic name (`f142`) when the section has nothing.
+- `src`/`line` are OPTIONAL enrichment from DWARF `DW_TAG_subprogram` `decl_file`/`decl_line`. Name-section-only entries are the guaranteed baseline. **Whether the Rust scaffold's release profile needs `debug = true` to carry DWARF is FkLua's to verify and document.**
+- Consumers MUST ignore unknown fields. A v2 may add per-line tables for source-level stepping; the version field is the hook.
+
+**What the toolkit does with it.** `src/Project/DebugMap.ts` parses, `src/vscode/DebugProxy.ts` sits on the DAP wire. A frame in `fk_module.lua` at line N gets its NAME replaced by `name (src:line)`, or `name` with no DWARF; the frame's source and line are never touched. The same annotation is appended after every `fk_module.lua:N` the middleware sees in `output` events and in failed-response text.
+
+**Where the toolkit had to choose, because the spec left latitude.** Each of these is a place FkLua's as-built report may contradict, and the toolkit follows if it does.
+
+- **Absent map is silent and normal.** One failed open, cached, no message. A default-on emission and a flagged one are indistinguishable from here, so nothing depends on which FkLua picked.
+- **A missing `module` key falls back to the filename the map was read from.** The reader always knows which file it opened.
+- **`fklua_map` must be exactly `1`.** Anything else, including `"1"` and an absent key, yields no map rather than a guess, so a v2 emitter cannot be half-read by this build.
+- **A malformed `functions` entry is dropped, not fatal.** A bad range or a missing name loses one function's name; it does not lose the map.
+- **The list is re-sorted on read** even though the format says it is sorted, because the lookup is a binary search and an unsorted input would be silently wrong.
+- **`src` without `line` renders as `name (src)`.** The spec does not say the two always travel together.
+- **`fk_data_module.lua` is treated as its own module with its own map**, matched on the whole filename so it is never read as a suffix-match of `fk_module.lua`.
+- **The original `fk_module.lua:N` stays in rewritten text** with ` [name (src:line)]` appended after it, rather than being replaced. The real Lua location is the one a person needs to open a file at.
+
+**Open against FkLua:** the flag name and whether emission is default-on; whether data-stage maps ship in v1; whether `name` for Rust arrives demangled or with a separate mangled field; which toolchains and profiles actually produce `src`/`line`.

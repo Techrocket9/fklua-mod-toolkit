@@ -156,11 +156,22 @@ To point at a specific build, set `fklua.path` in the FMTK config file, or `fact
 
 `fklua doctor` reports on each toolchain and is the quickest way to find out what is missing.
 
+## Debugging
+
+Factorio's native debug adapter attaches to an FkLua mod the way it does to any other mod, and works on the generated Lua.
+
+`fklua mod` writes a debug map beside the Lua it generates, naming the guest function behind each range of generated lines. Where the packaged mod carries one, the toolkit reads it and uses it to label the session:
+
+ * a stack frame in `fk_module.lua` or `fk_data_module.lua` shows the guest function that line is inside, together with the guest source file and line when the guest was built with debug information;
+ * error and log text naming a generated line, such as `fk_module.lua:4211`, has the same name appended after the location it already printed.
+
+A frame's file and line are never rewritten. They keep pointing at the real place in the generated Lua, because that is where execution is, and the guest name is added alongside.
+
+A mod packaged without a map debugs as it did before: frames keep the names Factorio gave them, and nothing is reported as missing.
+
 ## Limitations
 
-There is no debugger for guest source, and by FkLua's design there is not going to be one. Nothing maps the generated Lua back to Go or Rust lines, so guest-level debugging is done with FkLua's logging helpers and its Lua oracle, described in [FkLua's debugging guide](https://github.com/Techrocket9/FkLua/blob/master/docs/debugging.md).
-
-Factorio's native debug adapter still attaches and still works, on the generated Lua. Breakpoints and stepping operate on the emitted `fk_module.lua` rather than on the guest.
+Breakpoints, stepping and variable inspection operate on the emitted `fk_module.lua`, not on Go or Rust source. There is no debugger for guest source, and by FkLua's design there is not going to be one; guest-level debugging beyond the names described above is done with FkLua's logging helpers and its Lua oracle, described in [FkLua's debugging guide](https://github.com/Techrocket9/FkLua/blob/master/docs/debugging.md).
 
 Data-stage modules are not built automatically. A project that sets `data_module` in `[fklua]` has to build that WebAssembly module before running `fmtk build` or `fmtk package`.
 

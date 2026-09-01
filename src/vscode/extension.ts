@@ -7,6 +7,8 @@ import { FSProvider } from './FSProvider';
 import * as LanguageClient from "../Language/Client";
 import { ModSettingsEditorProvider } from '../ModSettings/ModSettingsEditorProvider';
 import { ScriptDatEditorProvider } from '../ScriptDat/ScriptDatEditorProvider';
+import { FactorioDebugAdapter } from './DebugProxy';
+import { modDirectoryFromArgs } from '../Project/DebugMap';
 
 import { version } from "../../package.json";
 
@@ -146,12 +148,19 @@ class FactorioDebugProvider implements vscode.DebugConfigurationProvider, vscode
 
 		const config = vscode.workspace.getConfiguration("factorio.debug");
 
+		// The same process, the same arguments and the same environment VS Code
+		// would have launched, but launched here so the toolkit is on the wire:
+		// FkLua's generated Lua tells a stack frame nothing about the guest
+		// function it came from, and the messages are the only place to say it.
+		// A configured shim still wraps the child exactly as it did before.
 		const shim = config.get<string>("shim");
-		if (shim) {
-			return new vscode.DebugAdapterExecutable(shim, [activeVersion.factorioPath, "--dap"], {env: session.configuration.env, cwd: vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath});
-		} else {
-			return new vscode.DebugAdapterExecutable(activeVersion.factorioPath, [ "--dap"], {env: session.configuration.env, cwd: vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath});
-		}
+		return new vscode.DebugAdapterInlineImplementation(new FactorioDebugAdapter({
+			command: shim ? shim : activeVersion.factorioPath,
+			args: shim ? [activeVersion.factorioPath, "--dap"] : ["--dap"],
+			env: session.configuration.env as NodeJS.ProcessEnv|undefined,
+			cwd: vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath,
+			modDirectory: modDirectoryFromArgs(session.configuration.factorioArgs),
+		}));
 	}
 
 	private readonly disposables:vscode.Disposable[] = [];
