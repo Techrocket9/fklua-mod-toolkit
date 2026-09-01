@@ -790,6 +790,23 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			]);
 		});
 
+		await test('repin --check checks both invocations', async ()=>{
+			// Both, because either one alone leaves half the question open: the
+			// generation says whether the vendored bindings are what this pin
+			// produces, the lock says whether this project's own tree matches
+			// what was recorded beside them.
+			const dir = await makeProject({toml: repinToml});
+			await makeCheckout(dir);
+			const stubs = await makeStubs();
+			await forkTest(fmtk, ["repin", "--check"], {cwd: dir, env: stubEnv(stubs, "testmod", "1.2.3")});
+
+			const calls = parseLog(await fsp.readFile(stubs.log, "utf8"));
+			assert.deepEqual(calls, [
+				{tool: "fklua", args: ["gen-bindings", "--into", path.join(dir, checkoutRel), "--check"]},
+				{tool: "fklua", args: ["lock", "--check"]},
+			]);
+		});
+
 		await test('repin with no checkout named runs nothing', async ()=>{
 			const dir = await makeProject();
 			const stubs = await makeStubs();

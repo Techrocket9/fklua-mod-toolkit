@@ -26,7 +26,8 @@ async function isDirectory(dir:string) {
 
 program.command("repin")
 	.description("Regenerate a vendored FkLua checkout's bindings at this project's API pin")
-	.action(async ()=>{
+	.option("--check", "Verify the vendored bindings and lock are current")
+	.action(async (options)=>{
 		const project = await resolveProject();
 		if (project.kind !== "fklua") {
 			console.log("`fmtk repin` is for FkLua projects: no fklua.toml here");
@@ -67,15 +68,19 @@ program.command("repin")
 			process.exit(1);
 		}
 
+		const check:string[] = options.check ? ["--check"] : [];
 		// The repin, then the lock. `--into` writes the vendored checkout's
 		// committed bindings and touches nothing in this project; the lock
 		// records this project's pin, the hash of the API description behind it
 		// and the hash of this project's own bindings, so it is written after
-		// every generation step rather than before one.
+		// every generation step rather than before one. Under `--check` neither
+		// writes, and the order still holds for the same reason: checking a lock
+		// against bindings that were never regenerated proves nothing.
 		//
-		// Nothing hashes the vendored copy. A stale one is found by `fklua mod`
-		// refusing the guest at package time, naming both API versions, which is
-		// the refusal this command exists to answer.
-		await runFklua(project, ["gen-bindings", "--into", checkout]);
-		await runFklua(project, ["lock"]);
+		// `--check` is the only thing that hashes the vendored copy before
+		// package time. Without it a stale copy is found by `fklua mod` refusing
+		// the guest, naming both API versions, which is the refusal this command
+		// exists to answer.
+		await runFklua(project, ["gen-bindings", "--into", checkout, ...check]);
+		await runFklua(project, ["lock", ...check]);
 	});

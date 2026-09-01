@@ -34,7 +34,7 @@ An installed `fklua` too old to have the command says so, and the toolkit reads 
 
 `fmtk bindings` runs `fklua gen-bindings` to regenerate the guest bindings for the API version pinned in `fklua.toml`.
 
-`fmtk repin` regenerates a vendored FkLua checkout's own bindings at this project's API pin, and then the lock file. It is described under [repinning a vendored checkout](#repinning-a-vendored-checkout) below.
+`fmtk repin` regenerates a vendored FkLua checkout's own bindings at this project's API pin, and then the lock file. `--check` verifies both instead of writing either. It is described under [repinning a vendored checkout](#repinning-a-vendored-checkout) below.
 
 `fmtk build` builds the guest to WebAssembly and then runs `fklua mod`, producing the package directory `<name>_<version>/`. The garbage collection mode of that build is the one `fklua` reports for the project: `"collected"` builds with FkLua's collector, and any other value, an absent `gc` key included, builds leaking. The guest and the package have to agree on it or `fklua mod` refuses the guest, which is why the mode is asked for rather than worked out twice.
 
@@ -67,7 +67,9 @@ The key is the toolkit's own and `fklua` never reads it. Without it `fmtk repin`
 
 Before running anything the command checks that the path leads to a FkLua checkout, by looking for `guest/go/fkapi` or `guest/rust/fkapi` inside it. That check earns its place: `fklua gen-bindings --into` creates the directories it writes to, so a mistyped path produces a new tree of bindings somewhere harmless and reports success.
 
-Nothing hashes the vendored copy, so a stale one is found by `fklua mod` refusing the guest rather than by `fmtk bindings --check`. Run `fmtk repin` after moving the pin, and after first vendoring the checkout.
+Run `fmtk repin` after moving the pin, and after first vendoring the checkout.
+
+`fmtk repin --check` verifies instead of writing, which is the form a continuous integration job wants: it reports whether the vendored bindings are what this project's pin produces, and whether the lock beside them is current. It is the only check that reaches the vendored copy. `fmtk bindings --check` covers this project's own bindings and says nothing about the vendored ones, and a stale vendored copy that reaches a build is caught at the end of it, by `fklua mod` refusing the guest and naming both API versions.
 
 ## Changelog, locale and other packaged files
 
