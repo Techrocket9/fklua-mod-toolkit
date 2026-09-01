@@ -4,7 +4,10 @@ import tseslint from 'typescript-eslint';
 import stylisticTs from '@stylistic/eslint-plugin';
 
 export default defineConfig([
-	globalIgnores(["dist", "coverage", "test/factorio"]),
+	// `.claude/` holds tooling state, not sources. `.claude/worktrees/` in
+	// particular contains whole checkouts of this repo, so linting it walks the
+	// project a second time and reports every finding twice over.
+	globalIgnores(["dist", "coverage", "test/factorio", ".claude"]),
 	...tseslint.configs.recommendedTypeChecked,
 	{
 		plugins: {

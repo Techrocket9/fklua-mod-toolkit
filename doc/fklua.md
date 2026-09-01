@@ -160,14 +160,26 @@ To point at a specific build, set `fklua.path` in the FMTK config file, or `fact
 
 Factorio's native debug adapter attaches to an FkLua mod the way it does to any other mod, and works on the generated Lua.
 
-`fklua mod` writes a debug map beside the Lua it generates, naming the guest function behind each range of generated lines. Where the packaged mod carries one, the toolkit reads it and uses it to label the session:
+`fklua mod` writes a debug map beside the Lua it generates, naming the guest function behind each range of generated lines. The map is written by default and ships inside the package, in both directory and zip output. Pass `--no-map` to `fklua mod` to leave it out, which is what a release build wants when packaged size matters more than the names do.
+
+Where the packaged mod carries one, the toolkit reads it and uses it to label the session:
 
  * a stack frame in `fk_module.lua` or `fk_data_module.lua` shows the guest function that line is inside, together with the guest source file and line when the guest was built with debug information;
  * error and log text naming a generated line, such as `fk_module.lua:4211`, has the same name appended after the location it already printed.
 
+Source files are shown as their last two path segments, so a frame reads `main.onTick (go/main.go:77)` whatever the full path to the guest happens to be.
+
 A frame's file and line are never rewritten. They keep pointing at the real place in the generated Lua, because that is where execution is, and the guest name is added alongside.
 
 A mod packaged without a map debugs as it did before: frames keep the names Factorio gave them, and nothing is reported as missing.
+
+### Guest source lines
+
+Function names come from the WebAssembly name section and are always there. The source file and line beside them come from DWARF debug information, and whether the guest carries any depends on how it was built.
+
+Go guests carry it from an ordinary TinyGo build, with nothing to configure.
+
+Rust guests need debug information asked for in the release profile. A project scaffolded by `fklua init` gets `debug = "line-tables-only"` under `[profile.release]`, which is what produces the file and line, adds a modest amount to the WebAssembly file, and leaves the generated Lua identical. A project created before that scaffold change adds the same line to its own `[profile.release]` to get the same result. `debug = true` covers more functions, at a much larger WebAssembly file.
 
 ## Limitations
 

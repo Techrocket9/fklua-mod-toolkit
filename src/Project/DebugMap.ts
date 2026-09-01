@@ -31,7 +31,17 @@ export interface DebugMapFunction {
 	wasm?: number
 	/** Human-readable guest function name, demangled where the emitter could. */
 	name: string
-	/** Guest source file, only when the guest wasm carried DWARF. */
+	/**
+	 * Guest source file, only when the guest wasm carried DWARF.
+	 *
+	 * Stored exactly as the emitter wrote it, which is an ABSOLUTE path for a
+	 * TinyGo guest and a `comp_dir`-relative one for Rust. That split is not a
+	 * rule fklua applies but a consequence of what each toolchain puts in its
+	 * DWARF, so treat it as an observation about today's toolchains rather than
+	 * something to branch on. `annotateFrameName` shortens it for display;
+	 * nothing shortens it here, so a later consumer that wants to open the file
+	 * still has the path the emitter meant.
+	 */
 	src?: string
 	/** Guest source line, only when the guest wasm carried DWARF. */
 	line?: number
@@ -179,16 +189,52 @@ export function lookupDebugMap(map:DebugMap|undefined, line:number):DebugMapFunc
 }
 
 /**
+ * A source path trimmed to its last two segments, for DISPLAY only.
+ *
+ * A TinyGo guest's `src` arrives absolute, so the honest path is routinely
+ * something like `/private/tmp/build-1234/demo-mod/guest/go/main.go`. That is
+ * unreadable in a call-stack column, where the name has to compete with every
+ * other frame for a narrow strip of the screen.
+ *
+ * Last two segments rather than an anchor rule ("cut below `guest/` or `src/`")
+ * for three reasons. It is BOUNDED: a frame name does not grow with how deep
+ * the author nested a package, which is the property a fixed-width column
+ * needs. It is TOOLCHAIN-NEUTRAL: `guest/go` is a scaffold convention rather
+ * than a rule fklua imposes, `--guest-module` can put a guest anywhere, and a
+ * path may contain the anchor twice (a cargo registry path has two `src/`
+ * components) so an anchor rule needs a first-or-last tiebreak that is a bug
+ * waiting to be found. And it never makes the SHORT case worse: Rust's
+ * `comp_dir`-relative `src/collect.rs` is already two segments and comes back
+ * untouched, where cutting below `src/` would strip it to `collect.rs` and lose
+ * the directory that made it meaningful.
+ *
+ * Both separators are recognised and the original is preserved, since the path
+ * is whatever the guest toolchain recorded rather than something built here.
+ */
+export function shortenSourcePath(src:string):string {
+	const last = Math.max(src.lastIndexOf("/"), src.lastIndexOf("\\"));
+	if (last < 1) { return src; }
+	const head = src.slice(0, last);
+	const before = Math.max(head.lastIndexOf("/"), head.lastIndexOf("\\"));
+	return before < 0 ? src : src.slice(before+1);
+}
+
+/**
  * How a matched function is spelled in a stack frame or in output text.
  *
  * `name (src:line)` with DWARF, `name (src)` when the emitter knew the file but
  * not the line, and the bare name otherwise. The name alone is the guaranteed
  * baseline: the wasm name section is always present in a scaffolded build,
  * while DWARF depends on the toolchain and the build profile.
+ *
+ * The one and only place a `src` is rendered, which is why shortening it here
+ * covers stack frames and rewritten text both, and why the entry itself keeps
+ * the emitter's path untouched.
  */
 export function annotateFrameName(entry:DebugMapFunction):string {
-	if (entry.src && entry.line !== undefined) { return `${entry.name} (${entry.src}:${entry.line})`; }
-	if (entry.src) { return `${entry.name} (${entry.src})`; }
+	const src = entry.src === undefined ? undefined : shortenSourcePath(entry.src);
+	if (src && entry.line !== undefined) { return `${entry.name} (${src}:${entry.line})`; }
+	if (src) { return `${entry.name} (${src})`; }
 	return entry.name;
 }
 

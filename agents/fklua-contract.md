@@ -218,40 +218,101 @@ Two more commits, both message/validation surface only — no packaging bytes ch
 - `8483a01` — the engine-series stdout line's FALLBACK attribution is reworded: when neither `--factorio-version` nor the manifest sets the series, `fklua mod` now prints `info.json declares Factorio 2.0 (from fklua's default 2.0.77 pin's series)` (spelled out of `DefaultAPIVersion`). The VALUE is unchanged (still the default pin's series, never the project pin's — see effective.factorio_version above); only the attribution moved. The byte-stable `wrote` first line is untouched. FkLua CLAUDE.md's Open questions now carries "should the default derive from the RESOLVED pin's series instead" — a pending operator decision that WOULD ripple into this contract if taken.
 - `da0ae69` — `factorio_version` is now shape-validated at package time: `Package.Validate` refuses anything not matching `^\d{1,5}\.\d{1,5}$` (two dot-separated numbers, the engine SERIES), on both the manifest-key and `--factorio-version` paths, with a remedy naming the series to write (`"2.0.77"` → `"2.0"`). §2's row above ("verbatim") and §5 are superseded to this extent. `fklua meta` deliberately still reports `[mod]` values AS WRITTEN and validates none of them (it interprets only `gc`/`lang`); a manifest `fklua mod` would refuse can still produce a clean meta document — the toolkit's build path hits the refusal at the `fklua mod` step with fklua's own words.
 
-## Tier A debug map, spec agreed 2026-08-31
+## Tier A debug map, AS BUILT
 
-**Spec agreed 2026-08-31, FkLua implementation in flight — reconcile against FkLua's as-built report before trusting details.** The toolkit-side consumer is written and tested against this text plus hand-written fixtures, not against a real `fklua` emission, because no released `fklua` writes a map yet. Where FkLua ships something different, FkLua wins and this section follows.
+**As-built at FkLua master `ac0ebcc`, verified live 2026-08-31 against the emitter source and a real emitted map.** This supersedes the "spec agreed" draft that stood here: the spec's open questions are all answered, and where the shipped emitter differs from the draft, what follows is the shipped behaviour. The whole feature is one FkLua commit (`ac0ebcc`, `internal/debugmap/`); `docs/generated-files.md` "The debug map" is the FkLua-side page.
 
-**Artifact.** `fklua mod` emits `fk_module.map.json` beside `fk_module.lua` INSIDE the emitted package directory/zip; `fk_data_module.map.json` likewise when a data module is packaged. Recommended default is always emit with an opt-out flag, but the final call and the flag name are FkLua's. Emission must be deterministic (stable key order, stable bytes) so `--zip` reproducibility holds. **Control-only for v1 is an acceptable outcome** and the toolkit copes with either.
+### Artifact and flag
 
-**Format.**
+`fklua mod` writes `fk_module.map.json` beside `fk_module.lua`, and `fk_data_module.map.json` beside `fk_data_module.lua` when a data module is packaged. Constants `MapFile` / `DataMapFile` in `internal/factorio/mod.go`.
+
+- **Default ON.** `noMap := false` in `runModWith`; the opt-out is **`--no-map`**, a bare boolean `mod`-only flag with no `=` form. **There is NO `fklua.toml` key for it** -- the toolkit cannot read the author's intent from the manifest, only from its own invocation.
+- **Both output shapes.** The flag is not checked per writer: the map enters through `Package.Files()`, which `WriteDir` and `WriteZip` both call, so directory and `--zip` carry identical bytes as they do for every other file. `--zip` reproducibility holds.
+- **Data-stage maps ship**, on the same flag, and the data map is gated independently of whether there is a control module, so a data-only mod gets one.
+- **Byte-deterministic**: `json.MarshalIndent(m, "", "  ")` plus a trailing newline. Field order is struct declaration order and no Go map enters the document.
+- `fklua compile` never writes a map at all, and discards spans deliberately.
+
+### Shape
 
 ```json
-{
-  "fklua_map": 1,
-  "module": "fk_module.lua",
-  "functions": [
-    {"lua": [4211, 4390], "wasm": 142, "name": "main.onTick", "src": "main.go", "line": 87}
-  ]
-}
+{ "fklua_map": 1, "module": "fk_module.lua", "functions": [
+  { "lua": [9929, 10997], "wasm": 44, "name": "main.onTick#wasmexport",
+    "src": "/abs/path/to/guest/go/main.go", "line": 77 },
+  { "lua": [8072, 8648], "wasm": 54, "name": "fkgc::collect::mark_step",
+    "mangled": "_RNvNtCs...", "src": "src/collect.rs", "line": 657 } ] }
 ```
 
-- `functions` sorted ascending by `lua[0]`; `lua` is a 1-based inclusive Lua line range of an emitted function body; ranges non-overlapping.
-- `wasm` is the wasm function index. `name` is best effort from the wasm name section, demangled for Rust, with a stable synthetic name (`f142`) when the section has nothing.
-- `src`/`line` are OPTIONAL enrichment from DWARF `DW_TAG_subprogram` `decl_file`/`decl_line`. Name-section-only entries are the guaranteed baseline. **Whether the Rust scaffold's release profile needs `debug = true` to carry DWARF is FkLua's to verify and document.**
-- Consumers MUST ignore unknown fields. A v2 may add per-line tables for source-level stepping; the version field is the hook.
+| Key | Always present? | Notes |
+|---|---|---|
+| `fklua_map` | yes | `1` |
+| `module` | yes | never omitted, so the toolkit's filename fallback is belt-and-braces |
+| `functions` | yes | `make([]Func, 0, ...)`, so `[]` and never `null` |
+| `lua` | yes | 1-based inclusive, and **already offset into the packaged file** (`ChunkLineOffset` 5 / `DataChunkLineOffset` 6 are added by fklua). The toolkit must NOT apply an offset of its own. |
+| `wasm` | **yes** | NOT omitempty: `"wasm": 0` is emitted. The toolkit treating it as optional is merely more defensive than needed. |
+| `name` | yes | demangled where the demangler could |
+| `mangled` | no (omitempty) | see below |
+| `src` | no (omitempty) | |
+| `line` | no (omitempty) | |
 
-**What the toolkit does with it.** `src/Project/DebugMap.ts` parses, `src/vscode/DebugProxy.ts` sits on the DAP wire. A frame in `fk_module.lua` at line N gets its NAME replaced by `name (src:line)`, or `name` with no DWARF; the frame's source and line are never touched. The same annotation is appended after every `fk_module.lua:N` the middleware sees in `output` events and in failed-response text.
+**Ranges start at the function's `-- name (sig)` banner comment line** and end at the line carrying its closing `end`. The span opens before `emitFunc` writes anything and the banner is the first thing it writes. So a frame anywhere in a function's Lua text, banner included, resolves.
 
-**Where the toolkit had to choose, because the spec left latitude.** Each of these is a place FkLua's as-built report may contradict, and the toolkit follows if it does.
+**One entry per DEFINED (non-import) wasm function**, no filtering. Note that includes functions fklua could not compile: the banner is emitted before the unsupported check, so an unsupported function appears with a short range around its `unsupported(...)` stub. That is arguably right (it is still a callable defined function) but it is not what "one entry per function the guest defines" suggests.
 
-- **Absent map is silent and normal.** One failed open, cached, no message. A default-on emission and a flagged one are indistinguishable from here, so nothing depends on which FkLua picked.
-- **A missing `module` key falls back to the filename the map was read from.** The reader always knows which file it opened.
-- **`fklua_map` must be exactly `1`.** Anything else, including `"1"` and an absent key, yields no map rather than a guess, so a v2 emitter cannot be half-read by this build.
-- **A malformed `functions` entry is dropped, not fatal.** A bad range or a missing name loses one function's name; it does not lose the map.
-- **The list is re-sorted on read** even though the format says it is sorted, because the lookup is a binary search and an unsorted input would be silently wrong.
-- **`src` without `line` renders as `name (src)`.** The spec does not say the two always travel together.
-- **`fk_data_module.lua` is treated as its own module with its own map**, matched on the whole filename so it is never read as a suffix-match of `fk_module.lua`.
-- **The original `fk_module.lua:N` stays in rewritten text** with ` [name (src:line)]` appended after it, rather than being replaced. The real Lua location is the one a person needs to open a file at.
+**Sorted** by `lua[0]` via an explicit `sort.SliceStable`, described in FkLua's own comment as a guarantee rather than a transformation. **Disjoint** is a structural property of the emitter (a forward-only cursor over monotonically increasing buffer lengths) that is TESTED but never asserted at build time. The toolkit re-sorting on read stays justified: it costs nothing and the alternative failure is a silently wrong binary search.
 
-**Open against FkLua:** the flag name and whether emission is default-on; whether data-stage maps ship in v1; whether `name` for Rust arrives demangled or with a separate mangled field; which toolchains and profiles actually produce `src`/`line`.
+### Names
+
+- **Synthetic names are `func[N]`, not the draft's `f142`.** Single format string in `internal/wasm/wasm.go`; `N` is the CANONICAL index (imports counted first), matching the `wasm` field. It is the decoder's pre-existing spelling, inherited rather than invented by the map.
+- TinyGo names keep their real spellings, `#wasmexport` suffix and all: `main.onTick#wasmexport`.
+- **`mangled` is the raw name-section string, present ONLY when demangling produced something different.** Absence is therefore AMBIGUOUS: it means either "never mangled" or "the demangler bailed" (impl paths, trait defs, back-references all bail and return the raw symbol with no `mangled`). Roughly 8 such on the Rust scaffold. The toolkit ignores the field entirely, which is the right call: it is a fallback spelling for a name the toolkit already has a better version of.
+
+### Source paths
+
+**`src` is ABSOLUTE for TinyGo guests and comp_dir-relative for Rust.** The draft's open question is answered, but the mechanism is worth stating precisely because it is easy to get wrong:
+
+**There is NO toolchain-conditional code in FkLua.** One uniform rule strips `comp_dir/` from a path when the path literally sits under it and returns the path untouched otherwise. TinyGo landing absolute is EMERGENT from what TinyGo writes into `DW_AT_comp_dir`, not from any branch on language or producer. Rust lands relative only because rustc's comp_dir genuinely prefixes its paths.
+
+Consequence for us: **do not write toolchain detection into the toolkit either.** Any handling of `src` has to work off the string alone, because that is the only thing the emitter guarantees, and a future toolchain lands wherever its DWARF puts it.
+
+Caveat found while verifying: FkLua's own code comment and its CLAUDE.md **contradict each other** about WHY TinyGo lands absolute (a non-matching comp_dir, versus no comp_dir at all). Both produce the same output through the same early-return, and no test distinguishes them, so nothing is broken and nothing here depends on which is true. Flagged only so a future reader does not treat either prose claim as verified.
+
+**`src` and `line` travel together or not at all** in the as-built emitter, guarded by one condition on both. The toolkit's `name (src)` rendering for a `src` with no `line` is therefore unreachable against this emitter; it stays as defence, not as a case anyone will see.
+
+### Rust scaffold profile
+
+`fklua init` now scaffolds `debug = "line-tables-only"` into `[profile.release]`, alongside the pre-existing `opt-level = "s"`, `lto = true`, `panic = "abort"`, `codegen-units = 1`. That line is what gives a Rust guest file and line at all; positions come from a `SeekPC` line-table fallback rather than from `DW_AT_decl_file`, which is why line tables alone suffice.
+
+Measured by FkLua on the scaffolded guest: 24,599 bytes to 82,959 (3.37x) for `line-tables-only`, 531,423 (21.6x) for `debug = true`, **emitted Lua byte-identical in both cases**. `debug = true` is documented as the fuller-coverage option. A project created before this scaffold change adds the line to its own `[profile.release]`.
+
+### The stdout line
+
+```
+  debug map: fk_module.map.json (43 function(s), 41 with source lines)
+```
+
+Two-space indent, comma-joined across both maps when there are two, suppressed entirely under `--no-map` or on a JSON-encode failure (which warns to stderr instead). `"function(s)"` is literal, with no singular handling.
+
+**This line is NOT byte-stable and is NOT a machine surface** -- unlike the `wrote` first line, which this commit leaves untouched. It is also **not immediately after `wrote`**: the `info.json declares Factorio ...`, `included N file(s)` and `data module ...` lines can all print between them. Parse the `wrote` line and only the `wrote` line, per §1's machine-surface list, which this feature does not extend.
+
+### What the toolkit does with it
+
+`src/Project/DebugMap.ts` parses, `src/vscode/DebugProxy.ts` sits on the DAP wire. A frame in `fk_module.lua` at line N gets its NAME replaced by `name (src:line)`, or `name` with no DWARF; the frame's source and line are never touched. The same annotation is appended after every `fk_module.lua:N` the middleware sees in `output` events and in failed-response text.
+
+### The toolkit's own decisions, and how they held up
+
+All EIGHT defensive behaviours the toolkit chose where the spec left latitude **remain valid as built**. None had to be reversed:
+
+1. **Absent map is silent and normal.** One failed open, cached, no message. Still right: `--no-map` exists, so an author can legitimately ship without one.
+2. **A missing `module` key falls back to the filename.** Never exercised now (`module` is not omitempty) but harmless.
+3. **`fklua_map` must be exactly `1`.** Still the forward hook; FkLua's docs tell consumers to ignore unknown fields and name this field as the v2 lever.
+4. **A malformed `functions` entry is dropped, not fatal.**
+5. **The list is re-sorted on read.** Justified above: FkLua guarantees sorted, but disjointness is untested-at-runtime structure and a silently wrong binary search is the worse failure.
+6. **`src` without `line` renders as `name (src)`.** Unreachable against this emitter; kept as defence.
+7. **`fk_data_module.lua` is its own module**, matched on the whole filename.
+8. **The original `fk_module.lua:N` stays in rewritten text**, with the annotation appended.
+
+Unknown fields being ignored was already true and is what makes `mangled` a non-event: it parses, it is dropped, and it never reaches a frame name.
+
+**A ninth decision, added on reconciliation.** `src` is rendered as its **last two path segments** (`shortenSourcePath`), because an absolute TinyGo path is unreadable in a call-stack column. Last-two rather than an anchor rule ("cut below `guest/` or `src/`") because it is bounded regardless of package depth, because it needs no first-or-last tiebreak on a path containing the anchor twice (a cargo registry path has two `src/` components), because `guest/go` is a scaffold convention rather than something fklua imposes, and above all because it never degrades the short case: Rust's `src/collect.rs` is already two segments and survives untouched, where cutting below `src/` would strip it to `collect.rs`. **Shortening is display-only.** `annotateFrameName` is the single place a `src` is rendered, which is what makes frame names and rewritten text agree by construction; the parsed entry keeps the emitter's path verbatim, so nothing the map knows is destroyed.
+
+**Nothing open against FkLua.** The draft's four open questions (flag name and default, data-stage maps in v1, demangled name versus a mangled field, which toolchains and profiles produce `src`/`line`) are all answered above.
