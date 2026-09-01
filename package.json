@@ -362,6 +362,12 @@
         "icon": "$(references)"
       },
       {
+        "command": "factorio.repin",
+        "category": "Factorio",
+        "title": "Repin Vendored Checkout",
+        "icon": "$(pinned)"
+      },
+      {
         "command": "factorio.datestamp",
         "category": "Factorio",
         "title": "Datestamp Changelog",
@@ -466,6 +472,10 @@
           "when": "false"
         },
         {
+          "command": "factorio.repin",
+          "when": "false"
+        },
+        {
           "command": "factorio.datestamp",
           "when": "false"
         },
@@ -507,29 +517,34 @@
           "group": "2_basic@2"
         },
         {
+          "command": "factorio.repin",
+          "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /fklua/",
+          "group": "2_basic@3"
+        },
+        {
           "command": "factorio.datestamp",
           "when": "view == factoriomods && viewItem =~ /latest/ && viewItem =~ /haschangelog/",
-          "group": "2_basic@3"
+          "group": "2_basic@4"
         },
         {
           "command": "factorio.package",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@4"
+          "group": "2_basic@5"
         },
         {
           "command": "factorio.version",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@5"
+          "group": "2_basic@6"
         },
         {
           "command": "factorio.upload",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@6"
+          "group": "2_basic@7"
         },
         {
           "command": "factorio.details",
           "when": "view == factoriomods && viewItem =~ /latest/",
-          "group": "2_basic@7"
+          "group": "2_basic@8"
         },
         {
           "command": "factorio.publish",

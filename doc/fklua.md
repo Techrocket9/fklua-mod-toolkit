@@ -48,6 +48,12 @@ An installed `fklua` too old to have the command says so, and the toolkit reads 
 
 One caution about the output directory: `fklua mod` deletes its target directory before writing it. Do not keep anything of your own inside `<name>_<version>/`.
 
+## In VS Code
+
+Each of these commands is also a task and a context menu entry on the mod in the "Factorio Mod Packages" panel, described under [automatic mod packaging and publishing](package.md).
+
+`build`, `bindings` and `repin` drive `fklua`, so they appear only on an FkLua project and not on a mod written in Lua. `build` and `bindings` also sit in the row of icons on the item itself; `repin` does not, because it is run when the pin moves rather than as part of a build. Reach it from the context menu, or from the Tasks system as a `factorio` task with `"command": "repin"`.
+
 ## Repinning a vendored checkout
 
 Most projects never need this. It applies to a project whose `[fklua] api` pin is not the API version FkLua ships as its default.
