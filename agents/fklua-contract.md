@@ -36,7 +36,7 @@ Hand-rolled parser (`internal/factorio/project.go:129-239`): flat `[section]` he
 | `mod.title` | string | no | falls back to name |
 | `mod.author` | string | no | falls back to `"unknown"` |
 | `mod.description` | string | no | omitted from info.json if empty |
-| `mod.factorio_version` | string | no | default `majorMinor(DefaultAPIVersion)` = `"2.0"`; ENGINE series claim, not the pin |
+| `mod.factorio_version` | string | no | default `majorMinor(DefaultAPIVersion)` = `"2.1"` (`"2.0"` before FkLua `cc50c87`); ENGINE series claim, not the pin |
 | `mod.data` | string (dir) | no | include tree; appended to `--include` list |
 | `mod.dependencies` | list | no | init writes `["base >= 2.0.0"]`; verbatim, never parsed |
 | `fklua.api` | string | yes | the API pin |
@@ -84,7 +84,7 @@ Build commands (every flag load-bearing; canonical lists `guest/go/fk/fk.go:59-9
 
 Mod version lives in exactly one place: `[mod] version` in fklua.toml. A bump = edit that line, re-run `fklua mod`. Old output dirs are not cleaned up. No changelog machinery in fklua. A toolkit bump must touch: (1) the `version = "..."` line inside `[mod]` (preserve comments — don't rewrite the file wholesale), (2) `changelog.txt` inside the `[mod] data` include tree, (3) nothing else.
 
-API pin: `DefaultAPIVersion = "2.0.77"` (`internal/factorio/api.go:438`); per-project `[fklua] api`; per-invocation `--api`. Descriptions committed under `api/<version>/`. Pin stamp: generated bindings export `fk_api_pin_<mangled>`; `fklua mod` REFUSES a guest whose stamp ≠ the pin being packaged. ABI signature mismatch = stderr warning only. `--factorio-version X.Y` is the separate engine-claim axis. `buildID` folds the pin into the save-compat stamp — a pin move invalidates guest heaps in existing saves.
+API pin: `DefaultAPIVersion = "2.1.28"` (`internal/factorio/api.go:439`; it is Factorio's stable release and moves with it, `2.0.77` until FkLua `cc50c87`); per-project `[fklua] api`; per-invocation `--api`. Descriptions committed under `api/<version>/`. Pin stamp: generated bindings export `fk_api_pin_<mangled>`; `fklua mod` REFUSES a guest whose stamp ≠ the pin being packaged. ABI signature mismatch = stderr warning only. `--factorio-version X.Y` is the separate engine-claim axis. `buildID` folds the pin into the save-compat stamp — a pin move invalidates guest heaps in existing saves.
 
 ## 6. Debugging story
 
@@ -170,7 +170,7 @@ Five always-present top-level keys: `fklua` (version string), `manifest`, `effec
 
 Two nuances worth writing down because both are traps:
 
-1. **`effective.factorio_version` reports the DEFAULT pin's series, not the project's pin.** `[fklua] api` never reaches that field, so a project pinned at a 2.1.x description with no `[mod] factorio_version` key still reports `2.0`. The engine-claim axis and the pin axis stay separate (§5, integrator surprise 18), and this field is the engine axis.
+1. **`effective.factorio_version` reports the DEFAULT pin's series, not the project's pin.** `[fklua] api` never reaches that field, so a project pinned at 2.0.77 with no `[mod] factorio_version` key reports `2.1` (measured at FkLua `7c0a32c`). The engine-claim axis and the pin axis stay separate (§5, integrator surprise 18), and this field is the engine axis.
 2. **`manifest.lang` is NORMALIZED, not raw.** `ParseProject` fills an absent `lang` with `["go"]` before `meta` can see it, so `manifest.lang` reports `["go"]` for a file with no `lang` line. Every other `manifest` field is as written. The lost fact is only whether the author typed it; `manifest.gc` genuinely does distinguish "leaking by default" from "leaking on purpose".
 
 `guest` has one key per language in `effective.lang` and NO key for a language the project does not build. Every path is relative to the project root, forward slashes, and every one is built from the scaffold's own constants, so this is the place to read them from rather than re-spelling `guest/go` anywhere. Verified shapes:

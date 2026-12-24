@@ -394,7 +394,7 @@ await suite('FkLua projects', { concurrency: false }, async ()=>{
 			const project = await resolveProject(dir);
 			assert.equal(project.info.title, "minimal");
 			assert.equal(project.info.author, "unknown");
-			assert.equal(project.info.factorio_version, "2.0");
+			assert.equal(project.info.factorio_version, "2.1");
 			assert.equal(project.info.description, undefined);
 			assert.equal(project.info.dependencies, undefined);
 			// no `[mod] data`, so a changelog here would never be packaged

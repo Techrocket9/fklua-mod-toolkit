@@ -234,7 +234,7 @@ export function synthesizeInfo(fklua:FkluaProject):ModInfo {
 	const info = {
 		name: mod.name ?? "",
 		version: mod.version ?? "",
-		factorio_version: mod.factorio_version || "2.0",
+		factorio_version: mod.factorio_version || "2.1",
 		title: mod.title || mod.name || "",
 		author: mod.author || "unknown",
 	} as ModInfo;
