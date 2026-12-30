@@ -34,13 +34,13 @@ export interface DebugMapFunction {
 	/**
 	 * Guest source file, only when the guest wasm carried DWARF.
 	 *
-	 * Stored exactly as the emitter wrote it, which is an ABSOLUTE path for a
-	 * TinyGo guest and a `comp_dir`-relative one for Rust. That split is not a
-	 * rule fklua applies but a consequence of what each toolchain puts in its
-	 * DWARF, so treat it as an observation about today's toolchains rather than
-	 * something to branch on. `annotateFrameName` shortens it for display;
-	 * nothing shortens it here, so a later consumer that wants to open the file
-	 * still has the path the emitter meant.
+	 * Stored exactly as the emitter wrote it. It NAMES a file and does not
+	 * locate one: `main.go` for the guest's own package main, and otherwise the
+	 * path inside a module, prefixed by the module
+	 * (`example.com/lib@v1.2.3/lib.go`, `my-guest/src/lib.rs`). So it cannot be
+	 * opened as it stands. A map from an older fklua holds an ABSOLUTE path for
+	 * a TinyGo guest, and those are in released mods. `annotateFrameName`
+	 * shortens either for display; nothing shortens it here.
 	 */
 	src?: string
 	/** Guest source line, only when the guest wasm carried DWARF. */
@@ -191,10 +191,11 @@ export function lookupDebugMap(map:DebugMap|undefined, line:number):DebugMapFunc
 /**
  * A source path trimmed to its last two segments, for DISPLAY only.
  *
- * A TinyGo guest's `src` arrives absolute, so the honest path is routinely
- * something like `/private/tmp/build-1234/demo-mod/guest/go/main.go`. That is
- * unreadable in a call-stack column, where the name has to compete with every
- * other frame for a narrow strip of the screen.
+ * A `src` can be as long as an import path, as in
+ * `github.com/Techrocket9/fklua/guest/go/fkgc/heap.go`, and in a map from an
+ * older fklua it is an absolute path. Either is unreadable in a call-stack
+ * column, where the name has to compete with every other frame for a narrow
+ * strip of the screen.
  *
  * Last two segments rather than an anchor rule ("cut below `guest/` or `src/`")
  * for three reasons. It is BOUNDED: a frame name does not grow with how deep
@@ -203,10 +204,10 @@ export function lookupDebugMap(map:DebugMap|undefined, line:number):DebugMapFunc
  * than a rule fklua imposes, `--guest-module` can put a guest anywhere, and a
  * path may contain the anchor twice (a cargo registry path has two `src/`
  * components) so an anchor rule needs a first-or-last tiebreak that is a bug
- * waiting to be found. And it never makes the SHORT case worse: Rust's
- * `comp_dir`-relative `src/collect.rs` is already two segments and comes back
- * untouched, where cutting below `src/` would strip it to `collect.rs` and lose
- * the directory that made it meaningful.
+ * waiting to be found. And it never makes the SHORT case worse: a bare
+ * `main.go` or an already short `src/collect.rs` comes back untouched, where
+ * cutting below `src/` would strip the second to `collect.rs` and lose the
+ * directory that made it meaningful.
  *
  * Both separators are recognised and the original is preserved, since the path
  * is whatever the guest toolchain recorded rather than something built here.

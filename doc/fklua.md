@@ -167,7 +167,7 @@ Where the packaged mod carries one, the toolkit reads it and uses it to label th
  * a stack frame in `fk_module.lua` or `fk_data_module.lua` shows the guest function that line is inside, together with the guest source file and line when the guest was built with debug information;
  * error and log text naming a generated line, such as `fk_module.lua:4211`, has the same name appended after the location it already printed.
 
-Source files are shown as their last two path segments, so a frame reads `main.onTick (go/main.go:77)` whatever the full path to the guest happens to be.
+Source files are shown as their last two path segments, so a frame in your own `package main` reads `main.onTick (main.go:77)` and one in a library reads `(fkgc/heap.go:44)`. The map itself names each file in full by the module it belongs to, never by its path on the machine that built the mod.
 
 A frame's file and line are never rewritten. They keep pointing at the real place in the generated Lua, because that is where execution is, and the guest name is added alongside.
 

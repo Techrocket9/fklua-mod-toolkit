@@ -237,9 +237,9 @@ Two more commits, both message/validation surface only — no packaging bytes ch
 ```json
 { "fklua_map": 1, "module": "fk_module.lua", "functions": [
   { "lua": [9929, 10997], "wasm": 44, "name": "main.onTick#wasmexport",
-    "src": "/abs/path/to/guest/go/main.go", "line": 77 },
+    "src": "main.go", "line": 77 },
   { "lua": [8072, 8648], "wasm": 54, "name": "fkgc::collect::mark_step",
-    "mangled": "_RNvNtCs...", "src": "src/collect.rs", "line": 657 } ] }
+    "mangled": "_RNvNtCs...", "src": "fkgc/src/collect.rs", "line": 657 } ] }
 ```
 
 | Key | Always present? | Notes |
@@ -268,13 +268,15 @@ Two more commits, both message/validation surface only — no packaging bytes ch
 
 ### Source paths
 
-**`src` is ABSOLUTE for TinyGo guests and comp_dir-relative for Rust.** The draft's open question is answered, but the mechanism is worth stating precisely because it is easy to get wrong:
+**`src` NAMES a file and never carries a path from the build machine, as of FkLua `2658baf` (2026-12-29).** The map ships in the mod, so the absolute TinyGo paths it used to hold published the author's account name and folder layout. The spelling is `go build -trimpath`'s; the full table is in FkLua's `docs/generated-files.md`:
 
-**There is NO toolchain-conditional code in FkLua.** One uniform rule strips `comp_dir/` from a path when the path literally sits under it and returns the path untouched otherwise. TinyGo landing absolute is EMERGENT from what TinyGo writes into `DW_AT_comp_dir`, not from any branch on language or producer. Rust lands relative only because rustc's comp_dir genuinely prefixes its paths.
+- `main.go`: the guest's own `package main`, by file name alone.
+- `example.com/my-mod/guest/plan/plan.go`, `example.com/lib@v1.2.3/lib.go`, `strconv/itoa.go`: any other Go package, by import path, with the version when it came from the module cache.
+- `tinygo/src/runtime/hashmap.go`, `tinygo/lib/...`: TinyGo's own tree.
+- `my-guest/src/lib.rs`, `fkgc/src/collect.rs`, `itoa@1.0.11/src/lib.rs`, `library/core/src/option.rs`: a Rust workspace member, a path dependency by crate name, a registry or git crate with its version, the standard library.
+- `.../odd.c`: a file nothing in the wasm attributes to a module.
 
-Consequence for us: **do not write toolchain detection into the toolkit either.** Any handling of `src` has to work off the string alone, because that is the only thing the emitter guarantees, and a future toolchain lands wherever its DWARF puts it.
-
-Caveat found while verifying: FkLua's own code comment and its CLAUDE.md **contradict each other** about WHY TinyGo lands absolute (a non-matching comp_dir, versus no comp_dir at all). Both produce the same output through the same early-return, and no test distinguishes them, so nothing is broken and nothing here depends on which is true. Flagged only so a future reader does not treat either prose claim as verified.
+Three consequences for us. **It cannot be opened as it stands**: opening one means mapping the module back to a directory, and for `package main` that directory is the guest dir `fklua meta --json` reports. **`fklua_map` did not move**, so the version says nothing about which spelling a map holds. **Maps in mods released before the change still hold absolute paths** for TinyGo guests, so both have to go on reading, and any handling of `src` works off the string alone rather than off the toolchain.
 
 **`src` and `line` travel together or not at all** in the as-built emitter, guarded by one condition on both. The toolkit's `name (src)` rendering for a `src` with no `line` is therefore unreachable against this emitter; it stays as defence, not as a case anyone will see.
 
@@ -313,6 +315,6 @@ All EIGHT defensive behaviours the toolkit chose where the spec left latitude **
 
 Unknown fields being ignored was already true and is what makes `mangled` a non-event: it parses, it is dropped, and it never reaches a frame name.
 
-**A ninth decision, added on reconciliation.** `src` is rendered as its **last two path segments** (`shortenSourcePath`), because an absolute TinyGo path is unreadable in a call-stack column. Last-two rather than an anchor rule ("cut below `guest/` or `src/`") because it is bounded regardless of package depth, because it needs no first-or-last tiebreak on a path containing the anchor twice (a cargo registry path has two `src/` components), because `guest/go` is a scaffold convention rather than something fklua imposes, and above all because it never degrades the short case: Rust's `src/collect.rs` is already two segments and survives untouched, where cutting below `src/` would strip it to `collect.rs`. **Shortening is display-only.** `annotateFrameName` is the single place a `src` is rendered, which is what makes frame names and rewritten text agree by construction; the parsed entry keeps the emitter's path verbatim, so nothing the map knows is destroyed.
+**A ninth decision, added on reconciliation.** `src` is rendered as its **last two path segments** (`shortenSourcePath`), because a full one, an import path today and an absolute TinyGo path in older maps, is unreadable in a call-stack column. Last-two rather than an anchor rule ("cut below `guest/` or `src/`") because it is bounded regardless of package depth, because it needs no first-or-last tiebreak on a path containing the anchor twice (a cargo registry path has two `src/` components), because `guest/go` is a scaffold convention rather than something fklua imposes, and above all because it never degrades the short case: a bare `main.go` or a two-segment `src/collect.rs` survives untouched, where cutting below `src/` would strip it to `collect.rs`. **Shortening is display-only.** `annotateFrameName` is the single place a `src` is rendered, which is what makes frame names and rewritten text agree by construction; the parsed entry keeps the emitter's path verbatim, so nothing the map knows is destroyed.
 
 **Nothing open against FkLua.** The draft's four open questions (flag name and default, data-stage maps in v1, demangled name versus a mangled field, which toolchains and profiles produce `src`/`line`) are all answered above.

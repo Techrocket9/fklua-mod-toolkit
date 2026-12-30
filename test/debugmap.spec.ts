@@ -45,17 +45,26 @@ const fixtureBareMapText = JSON.stringify({
  * A map in the shape `fklua mod` actually emits, verbatim.
  *
  * Copied from a real emission rather than written to the spec, so it carries
- * the things the spec did not promise and the as-built emitter does: a TinyGo
- * `src` that is ABSOLUTE, a Rust `src` that is `comp_dir`-relative and already
- * short, a TinyGo name with its real `#wasmexport` spelling, a Rust `mangled`
- * field this build has never heard of, and the two entries in an order that
- * happens not to be sorted.
+ * the things the spec did not promise and the as-built emitter does: a `src`
+ * that is a file name alone, one that is prefixed by its crate, a TinyGo name
+ * with its real `#wasmexport` spelling, a Rust `mangled` field this build has
+ * never heard of, and the two entries in an order that happens not to be
+ * sorted.
  */
 const fixtureAsBuiltMapText = `{ "fklua_map": 1, "module": "fk_module.lua", "functions": [
   { "lua": [9929, 10997], "wasm": 44, "name": "main.onTick#wasmexport",
-    "src": "/abs/path/to/guest/go/main.go", "line": 77 },
+    "src": "main.go", "line": 77 },
   { "lua": [8072, 8648], "wasm": 54, "name": "fkgc::collect::mark_step",
-    "mangled": "_RNvNtCs...", "src": "src/collect.rs", "line": 657 } ] }`;
+    "mangled": "_RNvNtCs...", "src": "fkgc/src/collect.rs", "line": 657 } ] }`;
+
+/**
+ * The same first entry from an fklua that still wrote the build machine's path.
+ *
+ * Released mods carry these, so they have to go on reading.
+ */
+const fixtureAbsoluteMapText = `{ "fklua_map": 1, "module": "fk_module.lua", "functions": [
+  { "lua": [9929, 10997], "wasm": 44, "name": "main.onTick#wasmexport",
+    "src": "/abs/path/to/guest/go/main.go", "line": 77 } ] }`;
 
 function parsed(text:string):DebugMap {
 	const map = parseDebugMap(text);
@@ -155,15 +164,21 @@ await suite("Debug map parsing", async ()=>{
 		assert.deepEqual(map.functions.map(f=>f.name),
 			["fkgc::collect::mark_step", "main.onTick#wasmexport"], "re-sorted by lua[0]");
 		assert.deepEqual(map.functions[1],
-			{lua: [9929, 10997], wasm: 44, name: "main.onTick#wasmexport", src: "/abs/path/to/guest/go/main.go", line: 77});
+			{lua: [9929, 10997], wasm: 44, name: "main.onTick#wasmexport", src: "main.go", line: 77});
 	});
 
-	await test("keeps the emitter's src exactly, absolute path and all", ()=>{
+	await test("keeps the emitter's src exactly", ()=>{
 		const map = parsed(fixtureAsBuiltMapText);
-		// Shortening is a display concern. What the map holds is what a consumer
-		// would need to actually open the file, so it is stored untouched.
-		assert.equal(map.functions[1].src, "/abs/path/to/guest/go/main.go");
-		assert.equal(map.functions[0].src, "src/collect.rs");
+		// Shortening is a display concern. What the map holds says which module
+		// the file is in, so it is stored untouched.
+		assert.equal(map.functions[1].src, "main.go");
+		assert.equal(map.functions[0].src, "fkgc/src/collect.rs");
+	});
+
+	await test("still reads a map whose src is absolute", ()=>{
+		const map = parsed(fixtureAbsoluteMapText);
+		assert.equal(map.functions[0].src, "/abs/path/to/guest/go/main.go");
+		assert.equal(annotateFrameName(map.functions[0]), "main.onTick#wasmexport (go/main.go:77)");
 	});
 
 	await test("a mangled name is dropped rather than carried", ()=>{
@@ -211,10 +226,17 @@ await suite("Debug map frame names", async ()=>{
 	});
 
 	await test("shortens a path to its last two segments and no further", ()=>{
-		// The TinyGo case: absolute, because TinyGo's DWARF has no usable comp_dir.
-		assert.equal(shortenSourcePath("/private/tmp/build-1234/smoke/demo-mod/guest/go/main.go"), "go/main.go");
+		// A module-qualified name, in each language and from a versioned cache.
+		assert.equal(shortenSourcePath("github.com/Techrocket9/fklua/guest/go/fkgc/heap.go"), "fkgc/heap.go");
+		assert.equal(shortenSourcePath("example.com/lib@v1.2.3/lib.go"), "lib@v1.2.3/lib.go");
+		assert.equal(shortenSourcePath("tinygo/src/runtime/hashmap.go"), "runtime/hashmap.go");
+		assert.equal(shortenSourcePath("fkgc/src/collect.rs"), "src/collect.rs");
+		// A file fklua could not attribute to a module.
+		assert.equal(shortenSourcePath(".../odd.c"), ".../odd.c");
+		// A map from an older fklua: absolute.
+		assert.equal(shortenSourcePath("/abs/path/to/demo-mod/guest/go/main.go"), "go/main.go");
 		assert.equal(shortenSourcePath("guest/go/main.go"), "go/main.go");
-		// The Rust case: comp_dir-relative and already two segments, so untouched.
+		// Already two segments, so untouched.
 		// An anchor rule cutting below `src/` would strip this to `collect.rs`.
 		assert.equal(shortenSourcePath("src/collect.rs"), "src/collect.rs");
 		assert.equal(shortenSourcePath("main.go"), "main.go");
@@ -298,11 +320,15 @@ await suite("Debug map text rewriting", async ()=>{
 		const asBuilt = parsed(fixtureAsBuiltMapText);
 		assert.equal(
 			rewriteText(asBuilt, "fk_module.lua:10000: attempt to index a nil value"),
-			"fk_module.lua:10000 [main.onTick#wasmexport (go/main.go:77)]: attempt to index a nil value");
+			"fk_module.lua:10000 [main.onTick#wasmexport (main.go:77)]: attempt to index a nil value");
 		assert.equal(
 			rewriteText(asBuilt, "at fk_module.lua:8100"),
 			"at fk_module.lua:8100 [fkgc::collect::mark_step (src/collect.rs:657)]",
-			"the already-short Rust path keeps its directory");
+			"the crate goes and the directory stays");
+		assert.equal(
+			rewriteText(parsed(fixtureAbsoluteMapText), "at fk_module.lua:10000"),
+			"at fk_module.lua:10000 [main.onTick#wasmexport (go/main.go:77)]",
+			"and so does an older map's absolute path");
 	});
 
 	await test("a synthetic name annotates text unchanged, brackets and all", ()=>{
@@ -465,7 +491,7 @@ await suite("DAP message rewriting", async ()=>{
 		assert.equal(message.body.stackFrames[0].name, "f142");
 	});
 
-	await test("an absolute guest path reaches the frame name shortened", ()=>{
+	await test("a guest path reaches the frame name shortened", ()=>{
 		const message = {
 			seq: 13, type: "response", request_seq: 4, success: true, command: "stackTrace",
 			body: {stackFrames: [
@@ -474,7 +500,7 @@ await suite("DAP message rewriting", async ()=>{
 			]},
 		};
 		rewriteDebugMessage(message, sourceOf(parsed(fixtureAsBuiltMapText)));
-		assert.equal(message.body.stackFrames[0].name, "main.onTick#wasmexport (go/main.go:77)");
+		assert.equal(message.body.stackFrames[0].name, "main.onTick#wasmexport (main.go:77)");
 		assert.equal(message.body.stackFrames[1].name, "fkgc::collect::mark_step (src/collect.rs:657)");
 		assert.equal(message.body.stackFrames[0].line, 10000, "the location is still untouched");
 	});
